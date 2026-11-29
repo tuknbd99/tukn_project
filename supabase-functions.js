@@ -267,7 +267,7 @@ async function updateMemberStatus(memberId, status) {
             window.showToast('❌ সদস্য ID এবং স্ট্যাটাস বাধ্যতামূলক', 'error');
             return null;
         }
-        const { data, error } = await client.from('members').update({ status: status }).eq('member_id', memberId).select();
+        const { data, error } = await client.from('members').update({ status: status }).eq('member_id', memberId).select('member_id,status');
         if (error) throw error;
         window.showToast(`✅ স্ট্যাটাস ${status} এ আপডেট হয়েছে`, 'success');
         return data;
@@ -305,7 +305,7 @@ async function updateMemberInfo(memberId, updates) {
             window.showToast('❌ ডাটা অপূর্ণ', 'error');
             return null;
         }
-        const { data, error } = await client.from('members').update(updates).eq('member_id', memberId).select();
+        const { data, error } = await client.from('members').update(updates).eq('member_id', memberId).select('member_id');
         if (error) throw error;
         window.showToast('✅ তথ্য আপডেট হয়েছে', 'success');
         return data;
