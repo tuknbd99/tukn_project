@@ -210,7 +210,7 @@ export async function updateAllBadges() {
     const client = supabaseClient;
     if (!client) return;
     try {
-        const { count: pendingMembers } = await client.from('members').select('*', { count: 'exact', head: true }).eq('status', 'pending');
+        const { count: pendingMembers } = await client.from('members').select('id', { count: 'exact', head: true }).eq('status', 'pending');
         const badge1 = document.getElementById('pendingMemberBadge');
         if (badge1) { badge1.innerText = pendingMembers || 0; badge1.style.display = (pendingMembers || 0) > 0 ? 'flex' : 'none'; }
 
