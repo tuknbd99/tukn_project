@@ -255,3 +255,49 @@ $function$;
 
 REVOKE ALL ON FUNCTION public.register_member(jsonb, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.register_member(jsonb, text) TO anon, authenticated;
+
+
+-- Prevent clients from reading password hashes or writing password values directly.
+-- Application-facing roles retain SELECT access to every other member column.
+DO $permissions$
+DECLARE
+  safe_columns text;
+BEGIN
+  SELECT string_agg(format('%I', column_name), ', ' ORDER BY ordinal_position)
+    INTO safe_columns
+    FROM information_schema.columns
+   WHERE table_schema = 'public'
+     AND table_name = 'members'
+     AND column_name <> 'password';
+
+  EXECUTE 'REVOKE SELECT ON TABLE public.members FROM PUBLIC, anon, authenticated';
+  EXECUTE format('GRANT SELECT (%s) ON TABLE public.members TO anon, authenticated', safe_columns);
+END;
+$permissions$;
+
+CREATE OR REPLACE FUNCTION public.guard_member_password_column()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, extensions, pg_temp
+AS $guard$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.password IS NULL OR NEW.password !~ '^\\$2[aby]\\$' THEN
+      RAISE EXCEPTION 'Member passwords must be stored as bcrypt hashes';
+    END IF;
+  ELSIF NEW.password IS DISTINCT FROM OLD.password THEN
+    -- Password writes are permitted only inside the SECURITY DEFINER
+    -- registration/login/change-password functions owned by postgres.
+    IF current_user <> 'postgres' THEN
+      RAISE EXCEPTION 'Direct member password changes are not permitted';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS members_password_guard ON public.members;
+CREATE TRIGGER members_password_guard
+BEFORE INSERT OR UPDATE ON public.members
+FOR EACH ROW EXECUTE FUNCTION public.guard_member_password_column();
