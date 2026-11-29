@@ -169,7 +169,7 @@ window.generatePassword = function() {
 async function getAllMembers() {
     const client = getClient();
     try {
-        const { data, error } = await client.from('members').select('*').order('created_at', { ascending: false });
+        const { data, error } = await client.from('members').select('id,member_id,full_name,father_name,mother_name,mobile,email,member_type,member_term,monthly_savings,refer_code,refer_by,refer_by_name,referred_by,member_position,present_district,present_address,profession,status,created_at,deleted_at,join_date,balance,referral_bonus,profit_balance_savings,profit_balance_investment,profit_balance_referral,branch_id').order('created_at', { ascending: false });
         if (error) throw error;
         return data || [];
     } catch (err) {
@@ -182,7 +182,7 @@ async function getAllMembers() {
 async function getActiveMembers() {
     const client = getClient();
     try {
-        const { data, error } = await client.from('members').select('*').eq('status', 'active').order('created_at', { ascending: false });
+        const { data, error } = await client.from('members').select('id,member_id,full_name,mobile,member_type,member_term,monthly_savings,refer_code,status,created_at,join_date,balance,referral_bonus,profit_balance_savings,profit_balance_investment,profit_balance_referral,branch_id').eq('status', 'active').order('created_at', { ascending: false });
         if (error) throw error;
         return data || [];
     } catch (err) {
@@ -194,7 +194,7 @@ async function getActiveMembers() {
 async function getPendingMembersList() {
     const client = getClient();
     try {
-        const { data, error } = await client.from('members').select('*').eq('status', 'pending').order('created_at', { ascending: false });
+        const { data, error } = await client.from('members').select('id,member_id,full_name,mobile,member_type,member_term,monthly_savings,refer_code,status,created_at,join_date,branch_id').eq('status', 'pending').order('created_at', { ascending: false });
         if (error) throw error;
         return data || [];
     } catch (err) {
@@ -207,7 +207,7 @@ async function getMemberByMobile(mobile) {
     const client = getClient();
     try {
         if (!mobile || mobile.length < 10) return null;
-        const { data, error } = await client.from('members').select('*').eq('mobile', mobile).maybeSingle();
+        const { data, error } = await client.from('members').select('id,member_id,full_name,mobile,email,member_type,member_term,monthly_savings,refer_code,status,join_date,branch_id').eq('mobile', mobile).maybeSingle();
         if (error && error.code !== 'PGRST116') throw error;
         return data;
     } catch (err) {
@@ -220,7 +220,7 @@ async function getMemberByMemberId(memberId) {
     const client = getClient();
     try {
         if (!memberId) return null;
-        const { data, error } = await client.from('members').select('*').eq('member_id', memberId).maybeSingle();
+        const { data, error } = await client.from('members').select('id,member_id,full_name,mobile,email,member_type,member_term,monthly_savings,refer_code,status,join_date,branch_id').eq('member_id', memberId).maybeSingle();
         if (error && error.code !== 'PGRST116') throw error;
         return data;
     } catch (err) {
@@ -961,21 +961,14 @@ async function verifyMemberLogin(username, password) {
             window.showToast('সদস্য আইডি/মোবাইল এবং পাসওয়ার্ড দিন', 'error');
             return null;
         }
-        let query = client.from('members').select('*');
-        if(username.match(/^01[3-9]\d{8}$/)) {
-            query = query.eq('mobile', username);
-        } else {
-            query = query.eq('member_id', username);
-        }
-        const { data, error } = await query;
-        if (error && error.code !== 'PGRST116') throw error;
-        const member = data?.[0];
+        const { data, error } = await client.rpc('login_member', {
+            input_username: username,
+            input_password: password
+        });
+        if (error) throw error;
+        const member = Array.isArray(data) ? data[0] : data;
         if (!member) {
             window.showToast('সদস্য আইডি/মোবাইল নম্বর সঠিক নয়!', 'error');
-            return null;
-        }
-        if (member.password !== password) {
-            window.showToast('পাসওয়ার্ড ভুল!', 'error');
             return null;
         }
         if (member.status !== 'active' && member.status !== 'approved') {
@@ -993,6 +986,7 @@ async function verifyMemberLogin(username, password) {
 function saveMemberSession(member, rememberMe = false) {
     try {
         const sessionData = {
+            member_session_token: member.member_session_token || null,
             member_id: member.member_id,
             full_name: member.full_name,
             mobile: member.mobile,
