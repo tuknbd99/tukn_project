@@ -177,9 +177,15 @@ BEGIN
     present_district, present_details, permanent_village, permanent_post_office,
     permanent_thana, permanent_division, permanent_district, permanent_details,
     nominee_name, nominee_relation, nominee_nid, branch_id, status, created_at,
-    join_date, role, lockin_agreed, lockin_agreed_at, lockin_end_date,
-    terms_agreed, terms_agreed_at, current_initial_deposit, monthly_due,
-    referral_source_url, referral_captured_at, password_changed_at
+    join_date, role, balance, savings_balance, loan_balance, net_balance,
+    total_savings, total_commission, withdrawal_balance, referral_bonus,
+    referral_level, referral_count, per_referral_bonus, profit_bonus,
+    capital_balance, profit, welfare_fund, profit_balance_savings,
+    profit_balance_investment, profit_balance_referral, special_bonus_fund,
+    lockin_agreed, lockin_agreed_at, lockin_end_date, terms_agreed,
+    terms_agreed_at, current_initial_deposit, monthly_due,
+    referral_source_url, referral_captured_at, password_changed_at,
+    created_by, balance_audited_at, balance_audit_note, last_auto_fix_at, updated_at
   ) VALUES (
     v_member_id,
     trim(input_member->>'full_name'),
@@ -228,6 +234,7 @@ BEGIN
     now(),
     now(),
     'member',
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     COALESCE(NULLIF(input_member->>'lockin_agreed', '')::boolean, false),
     CASE WHEN COALESCE((input_member->>'lockin_agreed')::boolean, false) THEN now() ELSE NULL END,
     NULLIF(input_member->>'lockin_end_date', '')::timestamptz,
@@ -239,6 +246,11 @@ BEGIN
          THEN COALESCE(NULLIF(input_member->>'monthly_due', '')::numeric, 0) ELSE 0 END,
     NULLIF(input_member->>'referral_source_url', ''),
     now(),
+    now(),
+    NULL,
+    NULL,
+    NULL,
+    NULL,
     now()
   );
 
