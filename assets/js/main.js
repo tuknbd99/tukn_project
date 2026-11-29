@@ -92,7 +92,7 @@ async function loadRealDashboard() {
         // মোট সদস্য
         const { count: totalMembers, error: membersError } = await client
             .from('members')
-            .select('*', { count: 'exact', head: true });
+            .select('id', { count: 'exact', head: true });
         
         if (!membersError) {
             const el = document.getElementById('totalMembers');
