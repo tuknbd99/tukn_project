@@ -283,7 +283,25 @@ SET search_path = public, extensions, pg_temp
 AS $guard$
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    IF NEW.password IS NULL OR NEW.password !~ '^\\$2[aby]\\$' THEN
+    IF NEW.password IS NULL OR NEW.password !~ '^\$2[aby]\ THEN
+      RAISE EXCEPTION 'Member passwords must be stored as bcrypt hashes';
+    END IF;
+  ELSIF NEW.password IS DISTINCT FROM OLD.password THEN
+    -- Password writes are permitted only inside the SECURITY DEFINER
+    -- registration/login/change-password functions owned by postgres.
+    IF current_user <> 'postgres' THEN
+      RAISE EXCEPTION 'Direct member password changes are not permitted';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS members_password_guard ON public.members;
+CREATE TRIGGER members_password_guard
+BEFORE INSERT OR UPDATE ON public.members
+FOR EACH ROW EXECUTE FUNCTION public.guard_member_password_column();
+ THEN
       RAISE EXCEPTION 'Member passwords must be stored as bcrypt hashes';
     END IF;
   ELSIF NEW.password IS DISTINCT FROM OLD.password THEN
