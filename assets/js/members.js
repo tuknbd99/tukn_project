@@ -169,26 +169,40 @@ export function resetFullInfoForm() {
 export async function addMember(formData) {
     const client = supabaseClient;
     if (!client) return;
+    const password = formData.password || '';
+    const branchId = Number(formData.branchId || formData.branch_id || getCurrentAdmin()?.branch_id || 0);
+    if (password.length < 8) {
+        showToast('নতুন সদস্যের জন্য কমপক্ষে ৮ অক্ষরের পাসওয়ার্ড দিন!', 'error');
+        return;
+    }
+    if (!branchId) {
+        showToast('সদস্য যোগ করার আগে একটি শাখা নির্ধারণ করুন!', 'error');
+        return;
+    }
+    const mobile = String(formData.mobile || '').trim();
     const newMember = {
         member_id: 'TUKN-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
         full_name: formData.fullName,
-        mobile: formData.mobile,
+        mobile,
         present_district: formData.district || '',
-        member_type: formData.memberType || 'সাধারণ সদস্য',
+        member_type: formData.memberType || 'regular',
+        member_term: Number(formData.memberTerm) || 12,
         monthly_savings: parseFloat(formData.monthlySavings) || 500,
-        password: formData.password || '123456',
-        status: 'pending',
-        balance: 0,
-        referral_bonus: 0,
-        profit_balance_savings: 0,
-        profit_balance_investment: 0,
-        profit_balance_referral: 0,
-        created_at: new Date().toISOString()
+        branch_id: branchId,
+        refer_code: mobile.slice(-6) + String(Math.floor(10 + Math.random() * 90))
     };
-    membersData.push(newMember);
-    await client.from('members').insert([newMember]);
+    const { error } = await client.rpc('register_member', {
+        input_member: newMember,
+        input_password: password
+    });
+    if (error) {
+        console.error('Secure member registration failed:', error);
+        showToast(error.message || 'সদস্য যোগ করা যায়নি', 'error');
+        return;
+    }
+    await loadMembers();
     addNotification(`📝 নতুন সদস্য ${newMember.full_name} যোগ হয়েছে`, 'info');
-    showToast('✅ নতুন সদস্য যোগ করা হয়েছে');
+    showToast('✅ নতুন সদস্য নিরাপদভাবে যোগ করা হয়েছে');
 }
 
 // Update Badges
