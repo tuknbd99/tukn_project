@@ -9,7 +9,7 @@ export async function loadMembers() {
     const client = supabaseClient;
     if (!client) return;
     try {
-        const { data } = await client.from('members').select('*').order('created_at', { ascending: false });
+        const { data } = await client.from('members').select('id,member_id,full_name,father_name,mother_name,mobile,email,member_type,member_term,monthly_savings,refer_code,refer_by,refer_by_name,referred_by,member_position,present_district,present_address,profession,status,created_at,deleted_at,join_date,balance,referral_bonus,profit_balance_savings,profit_balance_investment,profit_balance_referral,branch_id').order('created_at', { ascending: false });
         membersData.length = 0;
         membersData.push(...(data || []));
         renderMembersList();
@@ -32,7 +32,6 @@ export function renderMembersList() {
         <td>${m.member_id || '-'}</td>
         <td>${m.full_name || '-'}</td>
         <td>${m.mobile || '-'}</td>
-        <td>${m.password || '123456'}</td>
         <td>${m.present_district || '-'}</td>
         <td><span class="status-badge ${m.status==='active'?'status-active':m.status==='pending'?'status-pending':'status-inactive'}">${m.status==='active'?'সক্রিয়':m.status==='pending'?'পেন্ডিং':'নিষ্ক্রিয়'}</span></td>
         <td>${formatAmountWithText(m.balance || 0)}</td>
@@ -134,7 +133,6 @@ export function selectMemberForFullInfo(memberId) {
     setVal('fullInfoMemberIdShow', member.member_id);
     setVal('fullInfoFullName', member.full_name);
     setVal('fullInfoMobile', member.mobile);
-    setVal('fullInfoPassword', member.password || '123456');
     setVal('fullInfoDistrict', member.present_district || '');
     setVal('fullInfoFatherName', member.father_name || '');
     setVal('fullInfoMotherName', member.mother_name || '');
