@@ -155,8 +155,10 @@ BEGIN
   IF v_member_id = '' OR trim(COALESCE(input_member->>'full_name', '')) = '' THEN
     RAISE EXCEPTION 'সদস্যের নাম ও আইডি আবশ্যক';
   END IF;
-  IF v_branch_id IS NULL THEN
-    RAISE EXCEPTION 'শাখা নির্বাচন করুন';
+  IF v_branch_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM public.branches AS b WHERE b.id = v_branch_id
+  ) THEN
+    RAISE EXCEPTION 'বৈধ শাখা নির্বাচন করুন';
   END IF;
 
   IF v_referral_code <> '' THEN
