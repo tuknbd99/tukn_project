@@ -9158,16 +9158,32 @@ async function getCurrentMemberLockInStatus() {
     const isTermMember = !isCurrentMember && Number.isFinite(memberTerm) && memberTerm > 0;
     if (!isCurrentMember) return { isCurrentMember, isTermMember, verified: true, lockInEndDate: null };
 
-    const { data: firstPayment, error: paymentError } = await client
-        .from('payments').select('approved_at')
-        .eq('member_id', currentUser.id).eq('status', 'approved')
-        .eq('is_first_payment', true).not('approved_at', 'is', null)
-        .order('approved_at', { ascending: true }).limit(1).maybeSingle();
+    // Secure server-side lookup: the signed member token is issued only after
+    // login_member validates the member's credentials. Never trust a browser-supplied member_id.
+    let memberSession = null;
+    try {
+        const savedSession = sessionStorage.getItem('tukn_logged_member') ||
+            localStorage.getItem('tukn_logged_member');
+        memberSession = savedSession ? JSON.parse(savedSession) : null;
+    } catch (sessionError) {
+        console.error('Member session could not be read:', sessionError);
+    }
+
+    const memberSessionToken = memberSession?.member_session_token;
+    if (!memberSessionToken) {
+        return { isCurrentMember: true, isTermMember: false, verified: false,
+            error: 'নিরাপদ সদস্য-সেশন পাওয়া যায়নি। লগআউট করে পুনরায় লগইন করুন।' };
+    }
+
+    const { data: firstPayment, error: paymentError } = await client.functions.invoke('member-session', {
+        body: { action: 'first-approved-deposit' },
+        headers: { 'x-member-session': memberSessionToken }
+    });
 
     if (paymentError || !firstPayment?.approved_at) {
-        console.error('First approved deposit date could not be verified:', paymentError);
+        console.error('First approved deposit date could not be verified:', paymentError || firstPayment);
         return { isCurrentMember: true, isTermMember: false, verified: false,
-            error: 'প্রথম অনুমোদিত জমার তারিখ যাচাই করা যায়নি। অনুগ্রহ করে অ্যাডমিনের সঙ্গে যোগাযোগ করুন।' };
+            error: 'প্রথম অনুমোদিত জমার তারিখ যাচাই করা যায়নি। লগআউট করে পুনরায় লগইন করুন অথবা অ্যাডমিনের সঙ্গে যোগাযোগ করুন।' };
     }
     const firstDepositDate = new Date(firstPayment.approved_at);
     if (isNaN(firstDepositDate.getTime())) return { isCurrentMember: true, isTermMember: false, verified: false,
