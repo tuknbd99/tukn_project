@@ -975,6 +975,14 @@ async function verifyMemberLogin(username, password) {
             window.showToast('আপনার একাউন্ট এখনও অনুমোদিত হয়নি।', 'warning');
             return null;
         }
+        const { data: sessionData, error: sessionError } = await client.functions.invoke('member-session', {
+            body: { action: 'issue', username, password }
+        });
+        if (sessionError || !sessionData?.token) {
+            window.showToast('নিরাপদ সেশন তৈরি করা যায়নি। আবার চেষ্টা করুন।', 'error');
+            return null;
+        }
+        member.member_session_token = sessionData.token;
         return member;
     } catch (err) {
         console.error('verifyMemberLogin Error:', err);
