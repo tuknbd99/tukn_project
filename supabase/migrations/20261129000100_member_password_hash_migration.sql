@@ -121,3 +121,137 @@ GRANT EXECUTE ON FUNCTION public.change_member_password(text, text, text)
 
 COMMENT ON COLUMN public.members.password_changed_at IS
   'Timestamp used to invalidate member-session tokens after password changes.';
+
+
+-- Secure public registration: the browser submits profile fields and a password,
+-- while this function hashes the password and enforces server-owned account defaults.
+CREATE OR REPLACE FUNCTION public.register_member(
+  input_member jsonb,
+  input_password text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $function$
+DECLARE
+  v_mobile text;
+  v_member_id text;
+  v_referral_code text;
+  v_referrer public.members%ROWTYPE;
+  v_branch_id integer;
+BEGIN
+  v_mobile := trim(COALESCE(input_member->>'mobile', ''));
+  v_member_id := trim(COALESCE(input_member->>'member_id', ''));
+  v_referral_code := trim(COALESCE(input_member->>'referred_by', ''));
+  v_branch_id := NULLIF(input_member->>'branch_id', '')::integer;
+
+  IF v_mobile !~ '^01[3-9][0-9]{8}$' THEN
+    RAISE EXCEPTION 'সঠিক মোবাইল নম্বর দিন';
+  END IF;
+  IF length(COALESCE(input_password, '')) < 8 THEN
+    RAISE EXCEPTION 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে';
+  END IF;
+  IF v_member_id = '' OR trim(COALESCE(input_member->>'full_name', '')) = '' THEN
+    RAISE EXCEPTION 'সদস্যের নাম ও আইডি আবশ্যক';
+  END IF;
+  IF v_branch_id IS NULL THEN
+    RAISE EXCEPTION 'শাখা নির্বাচন করুন';
+  END IF;
+
+  IF v_referral_code <> '' THEN
+    SELECT m.* INTO v_referrer
+      FROM public.members AS m
+     WHERE m.refer_code = v_referral_code
+       AND m.status IN ('active', 'approved')
+     LIMIT 1;
+  END IF;
+
+  INSERT INTO public.members (
+    member_id, full_name, father_name, mother_name, mobile, telegram, email,
+    dob, id_type, id_number, password, member_type, member_term, monthly_savings,
+    refer_code, refer_by, refer_by_name, referred_by, member_position,
+    position_details, student_class, student_madrasa, student_address,
+    teacher_madrasa, khadim_mosque, other_description, profile_image,
+    present_village, present_post_office, present_thana, present_division,
+    present_district, present_details, permanent_village, permanent_post_office,
+    permanent_thana, permanent_division, permanent_district, permanent_details,
+    nominee_name, nominee_relation, nominee_nid, branch_id, status, created_at,
+    join_date, role, lockin_agreed, lockin_agreed_at, lockin_end_date,
+    terms_agreed, terms_agreed_at, current_initial_deposit, monthly_due,
+    referral_source_url, referral_captured_at, password_changed_at
+  ) VALUES (
+    v_member_id,
+    trim(input_member->>'full_name'),
+    NULLIF(input_member->>'father_name', ''),
+    NULLIF(input_member->>'mother_name', ''),
+    v_mobile,
+    NULLIF(input_member->>'telegram', ''),
+    NULLIF(input_member->>'email', ''),
+    NULLIF(input_member->>'dob', '')::date,
+    COALESCE(NULLIF(input_member->>'id_type', ''), 'জন্মনিবন্ধন'),
+    NULLIF(input_member->>'id_number', ''),
+    crypt(input_password, gen_salt('bf', 12)),
+    COALESCE(NULLIF(input_member->>'member_type', ''), 'regular'),
+    COALESCE(NULLIF(input_member->>'member_term', '')::integer, 12),
+    COALESCE(NULLIF(input_member->>'monthly_savings', '')::numeric, 500),
+    NULLIF(input_member->>'refer_code', ''),
+    CASE WHEN v_referrer.id IS NOT NULL THEN v_referrer.refer_code ELSE NULL END,
+    CASE WHEN v_referrer.id IS NOT NULL THEN v_referrer.full_name ELSE NULL END,
+    CASE WHEN v_referrer.id IS NOT NULL THEN v_referrer.refer_code ELSE NULL END,
+    NULLIF(input_member->>'member_position', ''),
+    NULLIF(input_member->>'position_details', ''),
+    NULLIF(input_member->>'student_class', ''),
+    NULLIF(input_member->>'student_madrasa', ''),
+    NULLIF(input_member->>'student_address', ''),
+    NULLIF(input_member->>'teacher_madrasa', ''),
+    NULLIF(input_member->>'khadim_mosque', ''),
+    NULLIF(input_member->>'other_description', ''),
+    '',
+    NULLIF(input_member->>'present_village', ''),
+    NULLIF(input_member->>'present_post_office', ''),
+    NULLIF(input_member->>'present_thana', ''),
+    NULLIF(input_member->>'present_division', ''),
+    NULLIF(input_member->>'present_district', ''),
+    NULLIF(input_member->>'present_details', ''),
+    NULLIF(input_member->>'permanent_village', ''),
+    NULLIF(input_member->>'permanent_post_office', ''),
+    NULLIF(input_member->>'permanent_thana', ''),
+    NULLIF(input_member->>'permanent_division', ''),
+    NULLIF(input_member->>'permanent_district', ''),
+    NULLIF(input_member->>'permanent_details', ''),
+    NULLIF(input_member->>'nominee_name', ''),
+    NULLIF(input_member->>'nominee_relation', ''),
+    NULLIF(input_member->>'nominee_nid', ''),
+    v_branch_id,
+    'pending',
+    now(),
+    now(),
+    'member',
+    COALESCE(NULLIF(input_member->>'lockin_agreed', '')::boolean, false),
+    CASE WHEN COALESCE((input_member->>'lockin_agreed')::boolean, false) THEN now() ELSE NULL END,
+    NULLIF(input_member->>'lockin_end_date', '')::timestamptz,
+    true,
+    now(),
+    CASE WHEN input_member->>'member_type' = 'current'
+         THEN COALESCE(NULLIF(input_member->>'current_initial_deposit', '')::numeric, 0) ELSE 0 END,
+    CASE WHEN input_member->>'member_type' = 'regular'
+         THEN COALESCE(NULLIF(input_member->>'monthly_due', '')::numeric, 0) ELSE 0 END,
+    NULLIF(input_member->>'referral_source_url', ''),
+    now(),
+    now()
+  );
+
+  INSERT INTO public.branch_members (branch_id, member_id, joined_at, status)
+  VALUES (v_branch_id, v_member_id, now(), 'active');
+
+  RETURN jsonb_build_object(
+    'member_id', v_member_id,
+    'refer_code', NULLIF(input_member->>'refer_code', ''),
+    'referred_by_name', CASE WHEN v_referrer.id IS NOT NULL THEN v_referrer.full_name ELSE NULL END
+  );
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.register_member(jsonb, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.register_member(jsonb, text) TO anon, authenticated;
