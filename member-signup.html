@@ -597,6 +597,8 @@
                             <input type="text" id="idNumber" class="input-3d" placeholder="জন্মনিবন্ধন/এনআইডি নম্বর">
                         </div>
                         <div><label class="block text-gray-800 font-semibold mb-2 text-base">মোবাইল (হোয়াটসঅ্যাপ) <span class="text-red-500">*</span></label><input type="tel" id="mobile" required class="input-3d" placeholder="01XXXXXXXXX"></div>
+                        <div><label class="block text-gray-800 font-semibold mb-2 text-base">নিজের পাসওয়ার্ড তৈরি করুন <span class="text-red-500">*</span></label><input type="password" id="signupPassword" required minlength="8" autocomplete="new-password" class="input-3d" placeholder="কমপক্ষে ৮ অক্ষর"></div>
+                        <div><label class="block text-gray-800 font-semibold mb-2 text-base">পাসওয়ার্ড নিশ্চিত করুন <span class="text-red-500">*</span></label><input type="password" id="signupPasswordConfirm" required minlength="8" autocomplete="new-password" class="input-3d" placeholder="একই পাসওয়ার্ড আবার লিখুন"></div>
                         <div><label class="block text-gray-800 font-semibold mb-2 text-base">মোবাইল (টেলিগ্রাম)</label><input type="tel" id="telegram" class="input-3d" placeholder="01XXXXXXXXX"></div>
                         <div><label class="block text-gray-800 font-semibold mb-2 text-base">ইমেইল</label><input type="email" id="email" class="input-3d"></div>
                         <div><label class="block text-gray-800 font-semibold mb-2 text-base">জন্ম তারিখ</label><input type="date" id="dob" class="input-3d"></div>
@@ -911,16 +913,6 @@ async function checkReferCode(referCode) {
     }
 }
 
-function generatePassword() {
-    const uppercase = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-    const lowercase = 'abcdefghijklmnopqrstuvwxyz';
-    const numbers = '0123456789';
-    const firstChar = uppercase[Math.floor(Math.random() * uppercase.length)];
-    let numPart = '';
-    for (let i = 0; i < 6; i++) numPart += numbers[Math.floor(Math.random() * numbers.length)];
-    const lastChar = lowercase[Math.floor(Math.random() * lowercase.length)];
-    return firstChar + numPart + lastChar;
-}
 
 async function generateMemberId(memberTerm = 12, memberType = 'regular') {
     const client = initSupabaseClient();
@@ -960,7 +952,7 @@ function generateReferralCode(mobile) {
     return last6 + random2;
 }
 
-function showSuccessNotification(memberId, referCode, password, mobile, branchName, memberType, referByName, monthlySavings) {
+function showSuccessNotification(memberId, referCode, mobile, branchName, memberType, referByName, monthlySavings) {
     const overlay = document.createElement('div');
     overlay.className = 'notification-overlay';
     const notification = document.createElement('div');
@@ -1038,11 +1030,6 @@ function showSuccessNotification(memberId, referCode, password, mobile, branchNa
                     <span class="value" style="font-size:14px;">${monthlySavings} টাকা</span>
                 </div>
                 ${referInfo}
-                <div class="info-item" style="grid-column: 1 / -1; background: #fef2f2; border-color: #fca5a5;">
-                    <span class="label">🔐 পাসওয়ার্ড <span style="color:#dc2626;font-weight:bold;">(সংরক্ষণ করুন)</span></span>
-                    <span class="value password">${password}</span>
-                    <button class="copy-btn" onclick="copyText('${password}')" style="background:#dc2626;color:white;">📋 কপি</button>
-                </div>
             </div>
             ${lockInNotice}
             <div class="mt-4 p-3 bg-amber-50 rounded-lg border border-amber-200">
@@ -1240,7 +1227,20 @@ document.getElementById('signupForm').addEventListener('submit', async function(
         const memberTerm = memberType === 'regular' ? parseInt(document.getElementById('memberTerm').value) || 12 : 0;
         const referCodeInput = document.getElementById('referCode').value.trim();
         const ownReferCode = generateReferralCode(mobile);
-        const password = generatePassword();
+        const password = document.getElementById('signupPassword').value;
+        const passwordConfirm = document.getElementById('signupPasswordConfirm').value;
+        if (password.length < 8) {
+            showCenterNotification('❌ পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে!', 'error');
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<i class="fas fa-paper-plane mr-2"></i>নিবন্ধন জমা দিন';
+            return;
+        }
+        if (password !== passwordConfirm) {
+            showCenterNotification('❌ পাসওয়ার্ড দুটি মিলছে না!', 'error');
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<i class="fas fa-paper-plane mr-2"></i>নিবন্ধন জমা দিন';
+            return;
+        }
         const memberId = await generateMemberId(memberTerm, memberType);
 
         if (referCodeInput && referCodeInput === ownReferCode) {
@@ -1274,7 +1274,6 @@ document.getElementById('signupForm').addEventListener('submit', async function(
             dob: document.getElementById('dob').value || null,
             id_type: document.querySelector('input[name="idType"]:checked')?.value || 'জন্মনিবন্ধন',
             id_number: document.getElementById('idNumber').value.trim(),
-            password: password,
             member_type: memberType,
             member_term: memberTerm,
             monthly_savings: monthlySavings,
@@ -1369,9 +1368,10 @@ document.getElementById('signupForm').addEventListener('submit', async function(
 
         console.log('📝 ফর্ম ডাটা:', formData);
 
-        const { data: member, error: memberError } = await client
-            .from('members')
-            .insert([formData]);
+        const { data: member, error: memberError } = await client.rpc('register_member', {
+            input_member: formData,
+            input_password: password
+        });
 
         if (memberError) {
             console.error('❌ Member Insert Error:', memberError);
@@ -1392,19 +1392,10 @@ document.getElementById('signupForm').addEventListener('submit', async function(
             throw memberError;
         }
 
-        await client
-            .from('branch_members')
-            .insert([{
-                branch_id: parseInt(branchId),
-                member_id: memberId,
-                joined_at: new Date().toISOString(),
-                status: 'active'
-            }]);
-
         const branchName = document.getElementById('signupBranch').selectedOptions[0]?.text || '-';
 
         showSuccessNotification(
-            memberId, ownReferCode, password, mobile, 
+            memberId, ownReferCode, mobile,
             branchName, memberType, referByName, monthlySavings
         );
 
