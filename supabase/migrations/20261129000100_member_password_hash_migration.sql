@@ -206,7 +206,7 @@ BEGIN
     CASE WHEN v_referrer.id IS NOT NULL THEN v_referrer.full_name ELSE NULL END,
     CASE WHEN v_referrer.id IS NOT NULL THEN v_referrer.refer_code ELSE NULL END,
     NULLIF(input_member->>'member_position', ''),
-    NULLIF(input_member->>'position_details', ''),
+    COALESCE(input_member->>'position_details', ''),
     NULLIF(input_member->>'student_class', ''),
     NULLIF(input_member->>'student_madrasa', ''),
     NULLIF(input_member->>'student_address', ''),
