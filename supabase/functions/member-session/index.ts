@@ -47,12 +47,13 @@ async function getSigningKey(secret: string, usage: KeyUsage[]) {
   );
 }
 
-async function issueToken(memberId: string, secret: string): Promise<string> {
+async function issueToken(memberId: string, passwordChangedAt: string, secret: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const header = encodeJson({ alg: "HS256", typ: "JWT" });
   const payload = encodeJson({
     sub: memberId,
     aud: "tuknbd-member",
+    pca: passwordChangedAt,
     iat: now,
     exp: now + 12 * 60 * 60,
   });
@@ -62,7 +63,7 @@ async function issueToken(memberId: string, secret: string): Promise<string> {
   return unsigned + "." + base64UrlEncode(new Uint8Array(signature));
 }
 
-async function verifyToken(token: string, secret: string): Promise<string | null> {
+async function verifyToken(token: string, secret: string): Promise<{ memberId: string; passwordChangedAt: string } | null> {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   try {
@@ -70,6 +71,7 @@ async function verifyToken(token: string, secret: string): Promise<string | null
     const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(parts[1])));
     if (header.alg !== "HS256" || payload.aud !== "tuknbd-member" ||
         typeof payload.sub !== "string" || !payload.sub ||
+        typeof payload.pca !== "string" ||
         typeof payload.exp !== "number" || payload.exp <= Math.floor(Date.now() / 1000)) {
       return null;
     }
@@ -80,7 +82,7 @@ async function verifyToken(token: string, secret: string): Promise<string | null
       base64UrlDecode(parts[2]),
       new TextEncoder().encode(parts[0] + "." + parts[1]),
     );
-    return valid ? payload.sub : null;
+    return valid ? { memberId: payload.sub, passwordChangedAt: payload.pca } : null;
   } catch {
     return null;
   }
@@ -135,19 +137,54 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: "Invalid credentials or inactive member" }, 401, cors);
     }
 
-    const token = await issueToken(String(member.member_id), signingSecret);
+    const { data: passwordState, error: passwordStateError } = await adminClient
+      .from("members")
+      .select("password_changed_at")
+      .eq("member_id", member.member_id)
+      .maybeSingle();
+    if (passwordStateError || !passwordState?.password_changed_at) {
+      console.error("Member password state lookup failed:", passwordStateError?.message);
+      return jsonResponse({ error: "Could not establish secure member session" }, 500, cors);
+    }
+    const token = await issueToken(String(member.member_id), String(passwordState.password_changed_at), signingSecret);
     return jsonResponse({ token, expires_in: 43200 }, 200, cors);
   }
 
-  if (body.action === "first-approved-deposit") {
+  if (body.action === "first-approved-deposit" || body.action === "change-password") {
     const token = req.headers.get("x-member-session") || "";
-    const memberId = await verifyToken(token, signingSecret);
-    if (!memberId) return jsonResponse({ error: "Member session is invalid or expired" }, 401, cors);
+    const session = await verifyToken(token, signingSecret);
+    if (!session) return jsonResponse({ error: "Member session is invalid or expired" }, 401, cors);
+
+    const { data: passwordState, error: stateError } = await adminClient
+      .from("members")
+      .select("password_changed_at")
+      .eq("member_id", session.memberId)
+      .maybeSingle();
+    if (stateError || !passwordState || String(passwordState.password_changed_at) !== session.passwordChangedAt) {
+      return jsonResponse({ error: "Member session was revoked; please sign in again" }, 401, cors);
+    }
+
+    if (body.action === "change-password") {
+      const oldPassword = typeof body.old_password === "string" ? body.old_password : "";
+      const newPassword = typeof body.new_password === "string" ? body.new_password : "";
+      if (newPassword.length < 8) return jsonResponse({ error: "নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে" }, 400, cors);
+      const { data: changed, error: changeError } = await adminClient.rpc("change_member_password", {
+        input_member_id: session.memberId,
+        input_old_password: oldPassword,
+        input_new_password: newPassword,
+      });
+      if (changeError) {
+        console.error("Member password change failed:", changeError.message);
+        return jsonResponse({ error: "পাসওয়ার্ড পরিবর্তন করা যায়নি" }, 500, cors);
+      }
+      if (changed !== true) return jsonResponse({ error: "বর্তমান পাসওয়ার্ড সঠিক নয়" }, 400, cors);
+      return jsonResponse({ success: true, sessions_revoked: true }, 200, cors);
+    }
 
     const { data, error } = await adminClient
       .from("payments")
       .select("approved_at")
-      .eq("member_id", memberId)
+      .eq("member_id", session.memberId)
       .eq("status", "approved")
       .eq("is_first_payment", true)
       .not("approved_at", "is", null)
