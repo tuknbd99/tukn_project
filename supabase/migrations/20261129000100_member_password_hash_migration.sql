@@ -283,7 +283,7 @@ SET search_path = public, extensions, pg_temp
 AS $guard$
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    IF NEW.password IS NULL OR NEW.password !~ '^\$2[aby]\ THEN
+    IF NEW.password IS NULL OR NEW.password !~ '^\$2[aby]\$' THEN
       RAISE EXCEPTION 'Member passwords must be stored as bcrypt hashes';
     END IF;
   ELSIF NEW.password IS DISTINCT FROM OLD.password THEN
