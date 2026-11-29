@@ -89,7 +89,7 @@
         // ==================== Supabase থেকে ডাটা লোড ফাংশন ====================
         async function loadAllDataFromSupabase() {
             try {
-                const { data: membersData, error: membersError } = await supabaseClient.from('members').select('*');
+                const { data: membersData, error: membersError } = await supabaseClient.from('members').select('id,member_id,full_name,father_name,mother_name,id_type,id_number,mobile,telegram,email,member_type,member_term,monthly_savings,profession,education,present_village,present_post_office,present_thana,present_division,present_district,present_details,permanent_village,permanent_post_office,permanent_thana,permanent_division,permanent_district,permanent_details,nominee_name,nominee_relation,nominee_nid,refer_code,refer_by,refer_by_name,referred_by,dob,status,created_at,join_date,approved_at,approved_by,branch_id,role,balance,savings_balance,loan_balance,net_balance,total_savings,total_commission,withdrawal_balance,referral_bonus,referral_level,referral_count,per_referral_bonus,profit_bonus,capital_balance,profit,welfare_fund,profit_balance_savings,profit_balance_investment,profit_balance_referral,special_bonus_fund,current_initial_deposit,monthly_due,lockin_agreed,lockin_agreed_at,lockin_end_date,terms_agreed,terms_agreed_at,referral_source_url,referral_captured_at,profile_image,member_position,position_details,student_class,student_madrasa,student_address,teacher_madrasa,khadim_mosque,other_description,created_by,balance_audited_at,balance_audit_note,last_auto_fix_at,updated_at,deleted_at');
                 if(!membersError && membersData) window.members = membersData;
                 
                 const { data: repsData, error: repsError } = await supabaseClient.from('representatives').select('*');
@@ -406,7 +406,8 @@
                             </div>
                             <div><label class="block text-gray-700 font-semibold mb-1">পেশা</label><input type="text" id="profession" class="w-full px-3 py-2 border rounded-lg"></div>
                             <div><label class="block text-gray-700 font-semibold mb-1">শিক্ষাগত যোগ্যতা</label><input type="text" id="education" class="w-full px-3 py-2 border rounded-lg"></div>
-                            <div><label class="block text-gray-700 font-semibold mb-1">পাসওয়ার্ড</label><input type="text" id="password" value="1234" class="w-full px-3 py-2 border rounded-lg"></div>
+                            <div><label class="block text-gray-700 font-semibold mb-1">শাখা নির্বাচন <span class="text-red-500">*</span></label><select id="adminMemberBranch" required class="w-full px-3 py-2 border rounded-lg"><option value="">শাখা নির্বাচন করুন</option></select></div>
+                            <div><label class="block text-gray-700 font-semibold mb-1">নিজের পাসওয়ার্ড <span class="text-red-500">*</span></label><input type="password" id="password" required minlength="8" autocomplete="new-password" placeholder="কমপক্ষে ৮ অক্ষর" class="w-full px-3 py-2 border rounded-lg"></div>
                         </div>
                     </div>
                     
@@ -1554,6 +1555,13 @@
                 else if(memberTerm === 12) memberType = '১২ বছর মেয়াদী';
                 else if(memberTerm === 15) memberType = '১৫ বছর মেয়াদী';
                 
+                const password = document.getElementById('password').value;
+                const branchId = Number(document.getElementById('adminMemberBranch').value);
+                const monthlySavings = parseInt(document.getElementById('monthlySavings').value) || 500;
+                if (password.length < 8 || !branchId) {
+                    showToast('কমপক্ষে ৮ অক্ষরের পাসওয়ার্ড ও শাখা নির্বাচন করুন!', 'error');
+                    return;
+                }
                 const newMember = {
                     member_id: `TUKN-${Date.now()}-${Math.floor(Math.random()*1000)}`,
                     full_name: document.getElementById('fullName').value,
@@ -1564,10 +1572,14 @@
                     mobile: mobile,
                     telegram: document.getElementById('telegram').value || null,
                     email: document.getElementById('email').value || null,
-                    password: document.getElementById('password').value,
-                    member_type: memberType,
+                    member_type: memberTerm === 0 ? 'current' : 'regular',
                     member_term: memberTerm,
-                    monthly_savings: parseInt(document.getElementById('monthlySavings').value),
+                    monthly_savings: monthlySavings,
+                    current_initial_deposit: memberTerm === 0 ? monthlySavings : 0,
+                    monthly_due: memberTerm === 0 ? 0 : monthlySavings,
+                    branch_id: branchId,
+                    refer_code: mobile.slice(-6) + String(Math.floor(10 + Math.random() * 90)),
+                    referred_by: document.getElementById('referCode').value.trim() || null,
                     profession: document.getElementById('profession').value || null,
                     education: document.getElementById('education').value || null,
                     present_village: document.getElementById('presentVillage').value,
@@ -1585,10 +1597,8 @@
                     nominee_name: document.getElementById('nomineeName').value || null,
                     nominee_relation: document.getElementById('nomineeRelation').value || null,
                     nominee_nid: document.getElementById('nomineeNid').value || null,
-                    referral_code: document.getElementById('referCode').value || null,
                     dob: document.getElementById('dob').value || null,
-                    status: 'pending',
-                    created_at: new Date().toISOString()
+                    referral_source_url: window.location.href
                 };
                 
                 if(!newMember.full_name || !newMember.mobile || !newMember.present_district) {
@@ -1597,7 +1607,10 @@
                 }
                 
                 try {
-                    const { error } = await supabaseClient.from('members').insert([newMember]);
+                    const { error } = await supabaseClient.rpc('register_member', {
+                        input_member: newMember,
+                        input_password: password
+                    });
                     if(error) throw error;
                     await loadAllDataFromSupabase();
                     showToast(`✅ সদস্য আবেদন জমা হয়েছে! আইডি: ${newMember.member_id}`, 'success');
@@ -1922,8 +1935,26 @@
             
             setupIdTypeRadios();
             
+            async function populateAdminMemberBranches() {
+                const select = document.getElementById('adminMemberBranch');
+                if (!select) return;
+                try {
+                    const { data, error } = await supabaseClient
+                        .from('branches')
+                        .select('id,branch_name,branch_code')
+                        .order('id');
+                    if (error) throw error;
+                    select.innerHTML = '<option value="">শাখা নির্বাচন করুন</option>' +
+                        (data || []).map(branch => `<option value="${branch.id}">${branch.branch_name || branch.branch_code || ('শাখা ' + branch.id)}</option>`).join('');
+                } catch (error) {
+                    console.error('Branch list load failed:', error);
+                    select.innerHTML = '<option value="">শাখা লোড করা যায়নি</option>';
+                }
+            }
+
             // ডাটা লোড করা শুরু করুন
             loadAllDataFromSupabase();
+            populateAdminMemberBranches();
         </script>
     </div>
 </body>
