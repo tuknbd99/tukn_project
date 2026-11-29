@@ -232,33 +232,37 @@ async function getMemberByMemberId(memberId) {
 async function addNewMember(memberData) {
     const client = getClient();
     try {
-        if (!memberData.full_name || !memberData.mobile) {
+        if (!memberData?.full_name || !memberData?.mobile) {
             window.showToast('❌ নাম এবং মোবাইল বাধ্যতামূলক', 'error');
             return null;
         }
-        const existing = await getMemberByMobile(memberData.mobile);
-        if (existing) {
-            window.showToast('❌ এই মোবাইলে ইতিমধ্যে সদস্য আছে', 'error');
+        const password = memberData.password || '';
+        const branchId = Number(memberData.branch_id || memberData.branchId || 0);
+        if (password.length < 8 || !branchId) {
+            window.showToast('❌ কমপক্ষে ৮ অক্ষরের পাসওয়ার্ড ও শাখা নির্ধারণ করুন', 'error');
             return null;
         }
         if (!memberData.member_id) {
             const today = new Date();
-            const year = today.getFullYear().toString().slice(-2);
-            const month = String(today.getMonth() + 1).padStart(2, '0');
-            const day = String(today.getDate()).padStart(2, '0');
+            const dateCode = today.getFullYear().toString().slice(-2) +
+                String(today.getMonth() + 1).padStart(2, '0') +
+                String(today.getDate()).padStart(2, '0');
             const nextSerial = await getNextMemberSerial();
-            memberData.member_id = `${year}${month}${day}-${String(nextSerial).padStart(4, '0')}`;
+            memberData.member_id = dateCode + '-' + String(nextSerial).padStart(4, '0');
         }
-        memberData.status = memberData.status || 'pending';
-        memberData.monthly_savings = memberData.monthly_savings || 500;
-        memberData.join_date = memberData.join_date || new Date().toISOString();
-        const { data, error } = await client.from('members').insert([memberData]).select();
+        memberData.branch_id = branchId;
+        memberData.refer_code = memberData.refer_code ||
+            String(memberData.mobile).slice(-6) + String(Math.floor(10 + Math.random() * 90));
+        const { data, error } = await client.rpc('register_member', {
+            input_member: memberData,
+            input_password: password
+        });
         if (error) throw error;
-        window.showToast(`✅ ${memberData.full_name} সফলভাবে নিবন্ধিত হয়েছেন!`, 'success');
+        window.showToast(`✅ ${memberData.full_name} নিরাপদভাবে নিবন্ধিত হয়েছেন!`, 'success');
         return data;
     } catch (err) {
         console.error('❌ addNewMember Error:', err);
-        window.showToast('❌ সদস্য যোগ করতে ত্রুটি', 'error');
+        window.showToast(err.message || '❌ সদস্য যোগ করতে ত্রুটি', 'error');
         return null;
     }
 }
