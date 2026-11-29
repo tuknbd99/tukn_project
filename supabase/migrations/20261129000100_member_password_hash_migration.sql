@@ -23,7 +23,7 @@ RETURNS TABLE(
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions, pg_temp
 AS $function$
 DECLARE
   v_member public.members%ROWTYPE;
@@ -76,7 +76,7 @@ CREATE OR REPLACE FUNCTION public.change_member_password(
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions, pg_temp
 AS $function$
 DECLARE
   v_member public.members%ROWTYPE;
@@ -132,7 +132,7 @@ CREATE OR REPLACE FUNCTION public.register_member(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions, pg_temp
 AS $function$
 DECLARE
   v_mobile text;
