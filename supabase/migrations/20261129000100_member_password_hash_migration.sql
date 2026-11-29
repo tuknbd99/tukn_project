@@ -172,7 +172,7 @@ BEGIN
   INSERT INTO public.members (
     member_id, full_name, father_name, mother_name, mobile, telegram, email,
     dob, id_type, id_number, password, member_type, member_term, monthly_savings,
-    refer_code, refer_by, refer_by_name, referred_by, member_position,
+    profession, education, refer_code, refer_by, refer_by_name, referred_by, member_position,
     position_details, student_class, student_madrasa, student_address,
     teacher_madrasa, khadim_mosque, other_description, profile_image,
     present_village, present_post_office, present_thana, present_division,
@@ -203,6 +203,8 @@ BEGIN
     COALESCE(NULLIF(input_member->>'member_type', ''), 'regular'),
     COALESCE(NULLIF(input_member->>'member_term', '')::integer, 12),
     COALESCE(NULLIF(input_member->>'monthly_savings', '')::numeric, 500),
+    NULLIF(input_member->>'profession', ''),
+    NULLIF(input_member->>'education', ''),
     NULLIF(input_member->>'refer_code', ''),
     CASE WHEN v_referrer.id IS NOT NULL THEN v_referrer.refer_code ELSE NULL END,
     CASE WHEN v_referrer.id IS NOT NULL THEN v_referrer.full_name ELSE NULL END,
