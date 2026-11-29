@@ -243,7 +243,7 @@ BEGIN
   );
 
   INSERT INTO public.branch_members (branch_id, member_id, joined_at, status)
-  VALUES (v_branch_id, v_member_id, now(), 'active');
+  VALUES (v_branch_id, v_member_id, now(), 'pending');
 
   RETURN jsonb_build_object(
     'member_id', v_member_id,
