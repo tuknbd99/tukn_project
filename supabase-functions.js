@@ -246,8 +246,12 @@ async function addNewMember(memberData) {
         memberData.branch_id = branchId;
         memberData.refer_code = memberData.refer_code ||
             String(memberData.mobile).slice(-6) + String(Math.floor(10 + Math.random() * 90));
+        // Keep the raw password only in the dedicated RPC argument; never include
+        // it in the profile JSON payload or any member record object.
+        const profileData = { ...memberData };
+        delete profileData.password;
         const { data, error } = await client.rpc('register_member', {
-            input_member: memberData,
+            input_member: profileData,
             input_password: password
         });
         if (error) throw error;
