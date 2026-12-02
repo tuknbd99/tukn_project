@@ -308,7 +308,7 @@ Deno.serve(async (req) => {
 
       const isCurrentMember = String(member.member_type || "").toLowerCase() === "current" ||
         Number(member.member_term) === 0;
-      const isFirstPayment = (approvedCount || 0) === 0 && rows.length === 0;
+      const isFirstPayment = isCurrentMember && (approvedCount || 0) === 0 && rows.length === 0;
       if (isCurrentMember && isFirstPayment &&
           amount < (Number(member.current_initial_deposit) || 100)) {
         return jsonResponse({
