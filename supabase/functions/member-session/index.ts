@@ -290,7 +290,7 @@ Deno.serve(async (req) => {
     }
 
     const allowedMethods = new Set(["bKash", "Nagad", "Rocket", "bank", "cash"]);
-    const rows = [];
+    const rows: Record<string, unknown>[] = [];
     for (const item of requested) {
       if (!item || typeof item !== "object") return jsonResponse({ error: "Invalid payment details" }, 400, cors);
       const amount = Number(item.amount);
