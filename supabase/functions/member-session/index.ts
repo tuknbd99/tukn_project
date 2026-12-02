@@ -324,6 +324,7 @@ Deno.serve(async (req) => {
         member_id: memberId,
         member_name: member.full_name,
         mobile: member.mobile,
+        member_type: member.member_type || (Number(member.member_term) === 0 ? "current" : "term"),
         month: String(item.month || (isFirstPayment ? "প্রথম জমা" : "কারেন্ট জমা")),
         year: String(item.year),
         amount,
