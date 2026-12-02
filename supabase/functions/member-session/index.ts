@@ -1,6 +1,6 @@
 // Supabase Edge Function: member-session
-// Issues a short-lived signed member token after validating credentials via login_member.
-// Uses the service role only inside this server-side function; never expose it to the browser.
+// Issues and verifies short-lived signed member sessions.
+// Member financial reads/writes are performed server-side using the service role.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
 const allowedOrigins = new Set([
@@ -93,6 +93,9 @@ function jsonResponse(body: unknown, status: number, headers: Record<string, str
   });
 }
 
+const PAYMENT_COLUMNS =
+  "id,member_id,member_name,mobile,month,year,amount,payment_method,sender_mobile,transaction_id,status,submitted_at,approved_at,voucher_slip_no,reject_reason,note,bank_name,branch_name,account_number,account_name,bank_phone,receiver_id,receiver_name,receiver_mobile,is_first_payment";
+
 Deno.serve(async (req) => {
   const cors = corsHeaders(req.headers.get("Origin"));
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -139,11 +142,26 @@ Deno.serve(async (req) => {
     return jsonResponse({ token, expires_in: 43200 }, 200, cors);
   }
 
-  if (body.action === "first-approved-deposit") {
-    const token = req.headers.get("x-member-session") || "";
-    const memberId = await verifyToken(token, signingSecret);
-    if (!memberId) return jsonResponse({ error: "Member session is invalid or expired" }, 401, cors);
+  // Every action below requires a valid server-signed member token.
+  const token = req.headers.get("x-member-session") || "";
+  const memberId = await verifyToken(token, signingSecret);
+  if (!memberId) return jsonResponse({ error: "Member session is invalid or expired" }, 401, cors);
 
+  const { data: member, error: memberError } = await adminClient
+    .from("members")
+    .select("member_id,full_name,mobile,status,member_type,member_term,monthly_savings,current_initial_deposit")
+    .eq("member_id", memberId)
+    .maybeSingle();
+
+  if (memberError) {
+    console.error("Member lookup failed:", memberError.message);
+    return jsonResponse({ error: "Could not verify member" }, 500, cors);
+  }
+  if (!member || (member.status !== "active" && member.status !== "approved")) {
+    return jsonResponse({ error: "Member is not active" }, 403, cors);
+  }
+
+  if (body.action === "first-approved-deposit") {
     const { data, error } = await adminClient
       .from("payments")
       .select("approved_at")
@@ -161,6 +179,180 @@ Deno.serve(async (req) => {
     }
     if (!data?.approved_at) return jsonResponse({ error: "First approved deposit not found" }, 404, cors);
     return jsonResponse({ approved_at: data.approved_at }, 200, cors);
+  }
+
+  if (body.action === "payment-precheck") {
+    const { data: pending, error: pendingError } = await adminClient
+      .from("payments")
+      .select("id,amount,submitted_at,month,year")
+      .eq("member_id", memberId)
+      .eq("status", "pending")
+      .order("submitted_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const { count: approvedCount, error: approvedError } = await adminClient
+      .from("payments")
+      .select("id", { count: "exact", head: true })
+      .eq("member_id", memberId)
+      .eq("status", "approved");
+
+    if (pendingError || approvedError) {
+      console.error("Payment precheck failed:", pendingError?.message, approvedError?.message);
+      return jsonResponse({ error: "Could not check payment status" }, 500, cors);
+    }
+    return jsonResponse({
+      pending,
+      approved_count: approvedCount || 0,
+      current_initial_deposit: Number(member.current_initial_deposit) || 100,
+      monthly_savings: Number(member.monthly_savings) || 500,
+      member_type: member.member_type || null,
+      member_term: Number(member.member_term) || 0,
+    }, 200, cors);
+  }
+
+  if (body.action === "list-payments") {
+    let query = adminClient
+      .from("payments")
+      .select(PAYMENT_COLUMNS)
+      .eq("member_id", memberId)
+      .order("submitted_at", { ascending: false });
+
+    if (body.status === "approved") query = query.eq("status", "approved");
+    if (typeof body.from === "string" && body.from) query = query.gte("submitted_at", body.from);
+    if (typeof body.to === "string" && body.to) query = query.lte("submitted_at", body.to);
+    if (typeof body.year === "string" || typeof body.year === "number") {
+      query = query.eq("year", String(body.year));
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      console.error("Member payment history lookup failed:", error.message);
+      return jsonResponse({ error: "Could not load payment history" }, 500, cors);
+    }
+    return jsonResponse({ payments: data || [] }, 200, cors);
+  }
+
+  if (body.action === "get-payment-slip") {
+    const paymentId = typeof body.payment_id === "string" ? body.payment_id : "";
+    if (!paymentId) return jsonResponse({ error: "Payment ID required" }, 400, cors);
+
+    const { data, error } = await adminClient
+      .from("payments")
+      .select(PAYMENT_COLUMNS)
+      .eq("id", paymentId)
+      .eq("member_id", memberId)
+      .maybeSingle();
+
+    if (error) {
+      console.error("Payment slip lookup failed:", error.message);
+      return jsonResponse({ error: "Could not load payment slip" }, 500, cors);
+    }
+    if (!data) return jsonResponse({ error: "Payment slip not found" }, 404, cors);
+    return jsonResponse({ payment: data }, 200, cors);
+  }
+
+  if (body.action === "submit-payments") {
+    const requested = Array.isArray(body.payments) ? body.payments : [];
+    if (requested.length < 1 || requested.length > 12) {
+      return jsonResponse({ error: "একবারে ১ থেকে ১২টি পেমেন্ট জমা দিন" }, 400, cors);
+    }
+
+    const { data: pending, error: pendingError } = await adminClient
+      .from("payments")
+      .select("id,amount,submitted_at,month,year")
+      .eq("member_id", memberId)
+      .eq("status", "pending")
+      .order("submitted_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (pendingError) {
+      console.error("Pending payment check failed:", pendingError.message);
+      return jsonResponse({ error: "Could not check pending payment" }, 500, cors);
+    }
+    if (pending) {
+      return jsonResponse({
+        error: "আপনার একটি পেমেন্ট ইতিমধ্যে অনুমোদনের অপেক্ষায় আছে",
+        pending,
+      }, 409, cors);
+    }
+
+    const { count: approvedCount, error: approvedError } = await adminClient
+      .from("payments")
+      .select("id", { count: "exact", head: true })
+      .eq("member_id", memberId)
+      .eq("status", "approved");
+
+    if (approvedError) {
+      console.error("Approved payment check failed:", approvedError.message);
+      return jsonResponse({ error: "Could not verify previous payments" }, 500, cors);
+    }
+
+    const allowedMethods = new Set(["bKash", "Nagad", "Rocket", "bank", "cash"]);
+    const rows = [];
+    for (const item of requested) {
+      if (!item || typeof item !== "object") return jsonResponse({ error: "Invalid payment details" }, 400, cors);
+      const amount = Number(item.amount);
+      const method = typeof item.payment_method === "string" ? item.payment_method : "";
+      if (!Number.isFinite(amount) || amount <= 0 || !allowedMethods.has(method)) {
+        return jsonResponse({ error: "পেমেন্টের পরিমাণ বা মাধ্যম সঠিক নয়" }, 400, cors);
+      }
+      if (!item.year || !String(item.year).trim()) {
+        return jsonResponse({ error: "পেমেন্টের সাল নির্বাচন করুন" }, 400, cors);
+      }
+      if (["bKash", "Nagad", "Rocket"].includes(method) &&
+          (!String(item.sender_mobile || "").trim() || !String(item.transaction_id || "").trim())) {
+        return jsonResponse({ error: "সেন্ডার নম্বর ও ট্রানজেকশন আইডি প্রয়োজন" }, 400, cors);
+      }
+
+      const isCurrentMember = String(member.member_type || "").toLowerCase() === "current" ||
+        Number(member.member_term) === 0;
+      const isFirstPayment = (approvedCount || 0) === 0 && rows.length === 0;
+      if (isCurrentMember && isFirstPayment &&
+          amount < (Number(member.current_initial_deposit) || 100)) {
+        return jsonResponse({
+          error: `প্রথম জমায় কমপক্ষে ৳${Number(member.current_initial_deposit) || 100} দিতে হবে`,
+        }, 400, cors);
+      }
+      if (isCurrentMember && !isFirstPayment && amount < 100) {
+        return jsonResponse({ error: "পরবর্তী জমার পরিমাণ কমপক্ষে ৳১০০ হতে হবে" }, 400, cors);
+      }
+
+      const slip = `TUK${Date.now().toString().slice(-6)}${crypto.randomUUID().replace(/-/g, "").slice(0, 3).toUpperCase()}`;
+      const row: Record<string, unknown> = {
+        member_id: memberId,
+        member_name: member.full_name,
+        mobile: member.mobile,
+        month: String(item.month || (isFirstPayment ? "প্রথম জমা" : "কারেন্ট জমা")),
+        year: String(item.year),
+        amount,
+        payment_method: method,
+        sender_mobile: item.sender_mobile ? String(item.sender_mobile).trim() : null,
+        transaction_id: item.transaction_id ? String(item.transaction_id).trim() : null,
+        status: "pending",
+        submitted_at: new Date().toISOString(),
+        voucher_slip_no: slip,
+        is_first_payment: isFirstPayment,
+      };
+
+      for (const key of ["bank_name", "branch_name", "account_number", "account_name", "bank_phone",
+        "receiver_id", "receiver_name", "receiver_mobile"]) {
+        if (typeof item[key] === "string" && item[key].trim()) row[key] = item[key].trim();
+      }
+      rows.push(row);
+    }
+
+    const { data, error } = await adminClient
+      .from("payments")
+      .insert(rows)
+      .select(PAYMENT_COLUMNS);
+
+    if (error) {
+      console.error("Member payment insert failed:", error.message);
+      return jsonResponse({ error: error.message || "পেমেন্ট জমা দিতে ব্যর্থ হয়েছে" }, 400, cors);
+    }
+    return jsonResponse({ success: true, payments: data || [] }, 201, cors);
   }
 
   return jsonResponse({ error: "Unsupported action" }, 400, cors);
