@@ -6027,6 +6027,50 @@ async function initSupabase() {
     }
 }
 
+// ============================================================
+// 🔐 Server-verified member session API
+// All member payment reads/writes must go through this helper.
+// ============================================================
+async function callMemberSession(action, payload = {}) {
+    const client = await initSupabase();
+    if (!client) throw new Error('সার্ভার সংযোগ পাওয়া যায়নি');
+
+    let savedSession = null;
+    try {
+        const raw = sessionStorage.getItem('tukn_logged_member') ||
+            localStorage.getItem('tukn_logged_member');
+        savedSession = raw ? JSON.parse(raw) : null;
+    } catch (e) {
+        console.error('Member session read failed:', e);
+    }
+
+    const token = savedSession?.member_session_token;
+    if (!token) {
+        throw new Error('নিরাপদ সদস্য-সেশন পাওয়া যায়নি। লগআউট করে পুনরায় লগইন করুন।');
+    }
+
+    const { data, error } = await client.functions.invoke('member-session', {
+        body: { action, ...payload },
+        headers: { 'x-member-session': token }
+    });
+
+    if (error) {
+        console.error('member-session API error:', error);
+        let message = error.message || 'সার্ভার অনুরোধ ব্যর্থ হয়েছে';
+        try {
+            const response = error.context;
+            if (response && typeof response.json === 'function') {
+                const body = await response.json();
+                if (body?.error) message = body.error;
+            }
+        } catch (_) {}
+        throw new Error(message);
+    }
+    if (data?.error) throw new Error(data.error);
+    return data || {};
+}
+
+
 (function() {
     // ✅ শুধু sessionStorage ব্যবহার
     let userData = sessionStorage.getItem('tukn_logged_member');
@@ -7915,11 +7959,9 @@ async function loadPaymentHistory() {
         // ============================================================
         // ৫. ডাটাবেস থেকে Payment লোড
         // ============================================================
-        const { data: payments, error } = await client
-            .from('payments')
-            .select('*')
-            .eq('member_id', currentUser.id)
-            .order('submitted_at', { ascending: false });
+        const historyResult = await callMemberSession('list-payments');
+        const payments = historyResult.payments || [];
+        const error = null;
         
         if (error) {
             console.error('❌ পেমেন্ট লোড এরর:', error);
@@ -8106,11 +8148,11 @@ async function viewPaymentSlip(paymentId) {
             return; 
         }
         
-        const { data: payment, error } = await client
-            .from('payments')
-            .select('*')
-            .eq('id', paymentId)
-            .single();
+        const slipResult = await callMemberSession('get-payment-slip', {
+            payment_id: String(paymentId)
+        });
+        const payment = slipResult.payment;
+        const error = null;
             
         if (error || !payment) { 
             showToast('স্লিপ ডাটা পাওয়া যায়নি!', 'error'); 
@@ -8606,31 +8648,24 @@ async function openCurrentMemberPaymentModal() {
     if (perMonthSavings) perMonthSavings.style.display = 'none';
     
     // ============================================================
-    // 🆕 প্রথম জমার পরিমাণ চেক করুন
+    // 🔐 প্রথম জমার পরিমাণ ও pending status সার্ভার থেকে যাচাই
     // ============================================================
-    const client = await initSupabase();
-    if (!client) {
-        showToast('❌ DB সংযোগ নেই', 'error');
+    let paymentCheck;
+    try {
+        paymentCheck = await callMemberSession('payment-precheck');
+    } catch (error) {
+        console.error('Payment precheck failed:', error);
+        showToast('❌ ' + error.message, 'error');
         return;
     }
-    
-    // Check if this is the first payment
-    const { data: approvedPayments } = await client
-        .from('payments')
-        .select('id')
-        .eq('member_id', currentUser.id)
-        .eq('status', 'approved');
-    
-    const isFirstPayment = !approvedPayments || approvedPayments.length === 0;
-    
-    // Get current_initial_deposit from member data
-    const { data: memberData } = await client
-        .from('members')
-        .select('current_initial_deposit')
-        .eq('member_id', currentUser.id)
-        .single();
-    
-    const initialDeposit = Number(memberData?.current_initial_deposit) || 100;
+
+    if (paymentCheck.pending) {
+        showToast('⚠️ আপনার একটি জমা ইতিমধ্যে অনুমোদনের অপেক্ষায় আছে।', 'error');
+        return;
+    }
+
+    const isFirstPayment = Number(paymentCheck.approved_count) === 0;
+    const initialDeposit = Number(paymentCheck.current_initial_deposit) || 100;
     
     // ============================================================
     // UI Update — First Payment হলে Minimum Amount দেখান
@@ -8792,186 +8827,93 @@ async function openCurrentMemberPaymentModal() {
 // ✅ submitCurrentMemberPayment() — পেন্ডিং জমা চেক সহ
 // ============================================================
 async function submitCurrentMemberPayment() {
-    const paymentMethod = document.getElementById('paymentMethod').value;
-    const senderMobile = document.getElementById('senderMobile').value;
-    const transactionId = document.getElementById('transactionId').value;
-    const year = document.getElementById('paymentYear').value;
-    const customAmount = parseFloat(document.getElementById('customAmountInput').value);
-    
-    // ============================================================
-    // 🆕 পেন্ডিং জমা চেক
-    // ============================================================
-    const client = await initSupabase();
-    if (!client) {
-        showToast('❌ সার্ভার সংযোগ সমস্যা!', 'error');
+    const paymentMethod = document.getElementById('paymentMethod')?.value;
+    const senderMobile = document.getElementById('senderMobile')?.value?.trim() || '';
+    const transactionId = document.getElementById('transactionId')?.value?.trim() || '';
+    const year = document.getElementById('paymentYear')?.value;
+    const customAmount = parseFloat(document.getElementById('customAmountInput')?.value);
+
+    if (!paymentMethod || !year || !Number.isFinite(customAmount) || customAmount <= 0) {
+        showToast('পেমেন্ট মাধ্যম, সাল ও সঠিক পরিমাণ দিন!', 'error');
         return;
     }
-    
-    const { data: pendingPayments, error: pendingErr } = await client
-        .from('payments')
-        .select('id, amount, submitted_at, note')
-        .eq('member_id', currentUser.id)
-        .eq('status', 'pending')
-        .order('submitted_at', { ascending: false });
-    
-    if (pendingErr) {
-        console.error('❌ Pending payment check error:', pendingErr);
-    }
-    
-    if (pendingPayments && pendingPayments.length > 0) {
-        const p = pendingPayments[0];
-        const dateStr = formatDateTimeBD(p.submitted_at);
-        showToast(
-            `⚠️ আপনার ইতিমধ্যে একটি পেন্ডিং জমার অনুরোধ রয়েছে!\n\n` +
-            `📅 তারিখ: ${dateStr}\n` +
-            `💰 পরিমাণ: ৳${Number(p.amount).toLocaleString()}\n\n` +
-            `⏳ অনুমোদনের জন্য অপেক্ষা করুন।`,
-            'error'
-        );
+    if (['bKash', 'Nagad', 'Rocket'].includes(paymentMethod) && (!senderMobile || !transactionId)) {
+        showToast('যে নম্বর থেকে টাকা পাঠিয়েছেন এবং ট্রানজেকশন আইডি দিন!', 'error');
         return;
     }
-    
-    // ============================================================
-    // প্রথম জমার ভ্যালিডেশন
-    // ============================================================
-    const { data: approvedPayments } = await client
-        .from('payments')
-        .select('id')
-        .eq('member_id', currentUser.id)
-        .eq('status', 'approved');
-    
-    const isFirstPayment = !approvedPayments || approvedPayments.length === 0;
-    
-    if (isFirstPayment) {
-        const { data: memberData } = await client
-            .from('members')
-            .select('current_initial_deposit')
-            .eq('member_id', currentUser.id)
-            .single();
-        
-        const minimumAmount = Number(memberData?.current_initial_deposit) || 100;
-        
-        if (!customAmount || customAmount < minimumAmount) {
-            showToast(
-                `❌ প্রথম জমায় কমপক্ষে ৳${minimumAmount.toLocaleString()} টাকা দিতে হবে!\n` +
-                `আপনি দিতে চেয়েছেন ৳${customAmount || 0}`,
-                'error'
-            );
-            return;
-        }
-    }
-    
-    // ============================================================
-    // রেগুলার ভ্যালিডেশন
-    // ============================================================
-    if (!paymentMethod) {
-        showToast('পেমেন্ট মাধ্যম নির্বাচন করুন!', 'error');
-        return;
-    }
-    if (!year) {
-        showToast('সাল নির্বাচন করুন!', 'error');
-        return;
-    }
-    if (!customAmount || customAmount <= 0) {
-        showToast('সঠিক টাকার পরিমাণ দিন!', 'error');
-        return;
-    }
-    if ((paymentMethod === 'bKash' || paymentMethod === 'Nagad' || paymentMethod === 'Rocket') 
-        && (!senderMobile || !transactionId)) {
-        showToast('যে নম্বর থেকে টাকা পাঠিয়েছেন এবং ট্রানজেকশন আইডি দিন!', 'error');
-        return;
-    }
-    
+
     const btn = document.querySelector('#paymentModal button[onclick*="submitPayment"]');
     if (!btn) {
-        showToast('❌ সাবমিট বাটন পাওয়া যায়নি!', 'error');
+        showToast('❌ সাবমিট বাটন পাওয়া যায়নি!', 'error');
         return;
     }
     const originalText = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<span class="loading-spinner"></span> জমা হচ্ছে...';
-    
+
     try {
-        const now = getCurrentBangladeshTime();
-        const submittedAt = now.toISOString();
-        const slipNumber = `TUK${String(Date.now()).slice(-6)}${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}`;
-        
-        const paymentData = {
-            member_id: currentUser.id,
-            member_name: currentUser.name,
-            mobile: currentUser.mobile,
-            month: isFirstPayment ? 'প্রথম জমা' : 'কারেন্ট জমা',
-            year: year,
+        const paymentCheck = await callMemberSession('payment-precheck');
+        if (paymentCheck.pending) {
+            const p = paymentCheck.pending;
+            showToast(
+                `⚠️ আপনার ইতিমধ্যে একটি পেন্ডিং জমার অনুরোধ রয়েছে!\nতারিখ: ${p.submitted_at ? formatDateTimeBD(p.submitted_at) : '-'}\nপরিমাণ: ৳${Number(p.amount || 0).toLocaleString()}`,
+                'error'
+            );
+            return;
+        }
+
+        const payment = {
+            year: String(year),
             amount: customAmount,
             payment_method: paymentMethod,
             sender_mobile: senderMobile || null,
-            transaction_id: transactionId || null,
-            status: 'pending',
-            submitted_at: submittedAt,
-            voucher_slip_no: slipNumber,
-            member_type: 'current',
-            is_first_payment: isFirstPayment
+            transaction_id: transactionId || null
         };
-        
+
         if (paymentMethod === 'bank') {
-            paymentData.bank_name = document.getElementById('bankName')?.value || null;
-            paymentData.branch_name = document.getElementById('branchName')?.value || null;
-            paymentData.account_number = document.getElementById('accountNo')?.value || null;
-            paymentData.account_name = document.getElementById('accountName')?.value || null;
-            paymentData.bank_phone = document.getElementById('bankPhone')?.value || null;
+            payment.bank_name = document.getElementById('bankName')?.value || null;
+            payment.branch_name = document.getElementById('branchName')?.value || null;
+            payment.account_number = document.getElementById('accountNo')?.value || null;
+            payment.account_name = document.getElementById('accountName')?.value || null;
+            payment.bank_phone = document.getElementById('bankPhone')?.value || null;
         } else if (paymentMethod === 'cash') {
-            paymentData.receiver_id = document.getElementById('receiverId')?.value || null;
-            paymentData.receiver_name = document.getElementById('receiverName')?.value || null;
-            paymentData.receiver_mobile = document.getElementById('receiverMobile')?.value || null;
+            payment.receiver_id = document.getElementById('receiverId')?.value || null;
+            payment.receiver_name = document.getElementById('receiverName')?.value || null;
+            payment.receiver_mobile = document.getElementById('receiverMobile')?.value || null;
         }
-        
-        // user_uuid যোগ
-        const memberData = JSON.parse(sessionStorage.getItem('tukn_logged_member') || '{}');
-        paymentData.user_uuid = memberData.user_uuid;
-        
-        console.log('📤 Payment Data:', paymentData);
-        
-        const { error } = await client
-            .from('payments')
-            .insert([paymentData])
-            .select();
-        
-        if (error) {
-            console.error('❌ Payment error:', error);
-            showToast('❌ পেমেন্ট জমা দিতে ব্যর্থ: ' + error.message, 'error');
-            return;
+
+        const result = await callMemberSession('submit-payments', { payments: [payment] });
+        if (!result.success || !result.payments?.length) {
+            throw new Error('পেমেন্ট জমা নিশ্চিত করা যায়নি');
         }
-        
+
+        const isFirstPayment = Number(paymentCheck.approved_count) === 0;
         showToast(
-            `✅ ৳${customAmount.toLocaleString()} টাকা ${isFirstPayment ? 'প্রথম জমা' : 'জমা'} সফল!\n` +
-            `⏳ Admin Approve-এর জন্য অপেক্ষা করুন।`,
+            `✅ ৳${customAmount.toLocaleString()} টাকা ${isFirstPayment ? 'প্রথম জমা' : 'জমা'} সফল!\n⏳ Admin Approve-এর জন্য অপেক্ষা করুন।`,
             'success'
         );
-        
+
         closePaymentModal();
-        
-        document.getElementById('senderMobile').value = '';
-        document.getElementById('transactionId').value = '';
-        document.getElementById('paymentYear').value = '';
-        document.getElementById('customAmountInput').value = '';
-        document.getElementById('totalAmountDisplay').innerHTML = '০ টাকা';
-        
+        ['senderMobile', 'transactionId', 'paymentYear', 'customAmountInput'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+        const totalDisplay = document.getElementById('totalAmountDisplay');
+        if (totalDisplay) totalDisplay.innerHTML = '০ টাকা';
+
         await loadPaymentHistory();
         await loadUserFunds();
         await refreshMemberDataFromSupabase();
         await checkDueNotifications();
-        
     } catch (e) {
         console.error('❌ Payment error:', e);
-        showToast('পেমেন্ট জমা দিতে ব্যর্থ: ' + e.message, 'error');
+        showToast('❌ পেমেন্ট জমা দিতে ব্যর্থ: ' + e.message, 'error');
     } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = originalText;
-        }
+        btn.disabled = false;
+        btn.innerHTML = originalText;
     }
 }
-    
+
 // ============================================================
 // সদস্যের নির্দিষ্ট বছরের পরিশোধিত/বিচারাধীন মাস RPC থেকে আনে
 // ============================================================
@@ -8979,9 +8921,6 @@ async function submitCurrentMemberPayment() {
 async function getApprovedMonths(year) {
     const emptyResult = { approved: [], pending: [] };
     if (!currentUser || !currentUser.id || !year) return emptyResult;
-
-    const client = await initSupabase();
-    if (!client) return emptyResult;
 
     const monthMap = {
         'জানুয়ারি': 'জানুয়ারি', 'জানুয়ারি': 'জানুয়ারি', 'january': 'জানুয়ারি', 'jan': 'জানুয়ারি', '1': 'জানুয়ারি', '01': 'জানুয়ারি',
@@ -8999,32 +8938,11 @@ async function getApprovedMonths(year) {
     };
 
     try {
-        const { data, error } = await client.rpc('get_member_payment_months', {
-            p_member_int: null,
-            p_member_text: String(currentUser.id).trim(),
-            p_year: parseInt(year, 10)
-        });
-
-        console.log('📥 Dashboard payment-month RPC:', data, 'error:', error);
-
-        if (error) {
-            console.error('❌ পরিশোধিত মাস লোড error:', error);
-            return emptyResult;
-        }
-
-        (data || []).forEach(p => {
-            if (String(p.year || '').trim() !== String(year)) return;
-
-            const memberType = String(p.member_type || 'term').toLowerCase().trim();
-            if (memberType !== 'term' && memberType !== 'মেয়াদী' && memberType !== 'মেয়াদী') return;
-
+        const result = await callMemberSession('list-payments', { year: String(year) });
+        (result.payments || []).forEach(p => {
             const rawMonth = String(p.month || '').trim();
             const normalized = monthMap[rawMonth] || monthMap[rawMonth.toLowerCase()];
-            if (!normalized) {
-                console.warn('⚠️ অপরিচিত মাসের নাম:', rawMonth);
-                return;
-            }
-
+            if (!normalized) return;
             const status = String(p.status || '').toLowerCase().trim();
             if (status === 'approved' && !emptyResult.approved.includes(normalized)) {
                 emptyResult.approved.push(normalized);
@@ -9032,11 +8950,9 @@ async function getApprovedMonths(year) {
                 emptyResult.pending.push(normalized);
             }
         });
-
-        console.log('📊 Dashboard locked months:', emptyResult);
         return emptyResult;
-    } catch(e) {
-        console.error('❌ getApprovedMonths exception:', e);
+    } catch (e) {
+        console.error('❌ নিরাপদ পেমেন্ট মাস লোড ব্যর্থ:', e);
         return emptyResult;
     }
 }
@@ -9045,144 +8961,79 @@ async function getApprovedMonths(year) {
 // ✅ submitPayment() — পেন্ডিং জমা চেক সহ
 // ============================================================
 async function submitPayment() {
-    const paymentMethod = document.getElementById('paymentMethod').value;
-    const senderMobile = document.getElementById('senderMobile').value;
-    const transactionId = document.getElementById('transactionId').value;
-    const year = document.getElementById('paymentYear').value;
+    const paymentMethod = document.getElementById('paymentMethod')?.value;
+    const senderMobile = document.getElementById('senderMobile')?.value?.trim() || '';
+    const transactionId = document.getElementById('transactionId')?.value?.trim() || '';
+    const year = document.getElementById('paymentYear')?.value;
     const selectedMonths = Array.from(document.querySelectorAll('.month-cb:checked')).map(cb => cb.value);
-    
-    // ============================================================
-    // 🆕 পেন্ডিং জমা চেক
-    // ============================================================
-    const client = await initSupabase();
-    if (!client) {
-        showToast('❌ সার্ভার সংযোগ সমস্যা!', 'error');
-        return;
-    }
-    
-    const { data: pendingPayments, error: pendingErr } = await client
-        .from('payments')
-        .select('id, month, year, amount, submitted_at')
-        .eq('member_id', currentUser.id)
-        .eq('status', 'pending')
-        .order('submitted_at', { ascending: false });
-    
-    if (pendingErr) {
-        console.error('❌ Pending payment check error:', pendingErr);
-    }
-    
-    if (pendingPayments && pendingPayments.length > 0) {
-        const p = pendingPayments[0];
-        const dateStr = formatDateTimeBD(p.submitted_at);
-        showToast(
-            `⚠️ আপনার ইতিমধ্যে একটি পেন্ডিং জমার অনুরোধ রয়েছে!\n\n` +
-            `📅 তারিখ: ${dateStr}\n` +
-            `💰 পরিমাণ: ৳${Number(p.amount).toLocaleString()}\n` +
-            `📋 মাস: ${p.month} ${p.year}\n\n` +
-            `⏳ অনুমোদনের জন্য অপেক্ষা করুন।`,
-            'error'
-        );
-        return;
-    }
-    
-    // ============================================================
-    // ভ্যালিডেশন
-    // ============================================================
+
     if (!paymentMethod || !year || selectedMonths.length === 0) {
         showToast('সব তথ্য সঠিকভাবে পূরণ করুন!', 'error');
         return;
     }
-    if ((paymentMethod === 'bKash' || paymentMethod === 'Nagad' || paymentMethod === 'Rocket') 
-        && (!senderMobile || !transactionId)) {
-        showToast('যে নম্বর থেকে টাকা পাঠিয়েছেন সেটি এবং আপনার সদস্য আইডির শেষ 4 সংখ্যা দিন!', 'error');
+    if (['bKash', 'Nagad', 'Rocket'].includes(paymentMethod) && (!senderMobile || !transactionId)) {
+        showToast('যে নম্বর থেকে টাকা পাঠিয়েছেন এবং ট্রানজেকশন আইডি দিন!', 'error');
         return;
     }
-    
-    const btn = document.querySelector('#paymentModal .bg-emerald-600');
-    const originalText = btn?.innerHTML;
+
+    const btn = document.querySelector('#paymentModal button[onclick*="submitPayment"]') ||
+        document.querySelector('#paymentModal .bg-emerald-600');
+    const originalText = btn?.innerHTML || 'জমা দিন';
     if (btn) {
         btn.disabled = true;
         btn.innerHTML = '<span class="loading-spinner"></span> জমা হচ্ছে...';
     }
-    
+
     try {
-        let successCount = 0;
-        let errorMessages = [];
-        
-        for (const month of selectedMonths) {
-            const slipNumber = `TUK${String(Date.now()).slice(-6)}${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}`;
-            
-            const paymentData = {
-                member_id: currentUser.id,
-                member_name: currentUser.name,
-                mobile: currentUser.mobile,
-                month: month,
-                year: year,
-                amount: currentUser.monthlySavings || 500,
-                payment_method: paymentMethod,
-                sender_mobile: senderMobile || null,
-                transaction_id: transactionId || null,
-                status: 'pending',
-                submitted_at: new Date().toISOString(),
-                voucher_slip_no: slipNumber
-            };
-            
-            if (paymentMethod === 'bank') {
-                paymentData.bank_name = document.getElementById('bankName')?.value || null;
-                paymentData.branch_name = document.getElementById('branchName')?.value || null;
-                paymentData.account_number = document.getElementById('accountNo')?.value || null;
-                paymentData.account_name = document.getElementById('accountName')?.value || null;
-                paymentData.bank_phone = document.getElementById('bankPhone')?.value || null;
-            } else if (paymentMethod === 'cash') {
-                paymentData.receiver_id = document.getElementById('receiverId')?.value || null;
-                paymentData.receiver_name = document.getElementById('receiverName')?.value || null;
-                paymentData.receiver_mobile = document.getElementById('receiverMobile')?.value || null;
-            }
-            
-            const { data, error } = await client
-                .from('payments')
-                .insert([paymentData])
-                .select();
-            
-            if (error) {
-                errorMessages.push(`${month}: ${error.message}`);
-                continue;
-            }
-            successCount++;
+        const payment = {
+            year: String(year),
+            amount: Number(currentUser.monthlySavings) || 500,
+            payment_method: paymentMethod,
+            sender_mobile: senderMobile || null,
+            transaction_id: transactionId || null
+        };
+
+        if (paymentMethod === 'bank') {
+            payment.bank_name = document.getElementById('bankName')?.value || null;
+            payment.branch_name = document.getElementById('branchName')?.value || null;
+            payment.account_number = document.getElementById('accountNo')?.value || null;
+            payment.account_name = document.getElementById('accountName')?.value || null;
+            payment.bank_phone = document.getElementById('bankPhone')?.value || null;
+        } else if (paymentMethod === 'cash') {
+            payment.receiver_id = document.getElementById('receiverId')?.value || null;
+            payment.receiver_name = document.getElementById('receiverName')?.value || null;
+            payment.receiver_mobile = document.getElementById('receiverMobile')?.value || null;
         }
-        
-        if (errorMessages.length > 0) {
-            showToast(`❌ ${errorMessages.length} মাসের পেমেন্ট ব্যর্থ: ${errorMessages[0]}`, 'error');
-            return;
+
+        const result = await callMemberSession('submit-payments', {
+            payments: selectedMonths.map(month => ({ ...payment, month }))
+        });
+        const successCount = result.payments?.length || 0;
+        if (!result.success || successCount !== selectedMonths.length) {
+            throw new Error('সব মাসের পেমেন্ট জমা নিশ্চিত করা যায়নি');
         }
-        if (successCount === 0) {
-            showToast('❌ কোনো পেমেন্ট জমা হয়নি!', 'error');
-            return;
-        }
-        
-        showToast(`✅ ${successCount} মাসের পেমেন্ট সফলভাবে জমা হয়েছে!`, 'success');
+
+        showToast(`✅ ${successCount} মাসের পেমেন্ট সফলভাবে জমা হয়েছে! অনুমোদনের জন্য অপেক্ষা করুন।`, 'success');
         closePaymentModal();
         document.getElementById('senderMobile').value = '';
         document.getElementById('transactionId').value = '';
         document.getElementById('paymentYear').value = '';
         document.querySelectorAll('.month-cb').forEach(cb => cb.checked = false);
-        document.getElementById('totalAmountDisplay').innerHTML = '০ টাকা';
-        
+        const totalDisplay = document.getElementById('totalAmountDisplay');
+        if (totalDisplay) totalDisplay.innerHTML = '০ টাকা';
+
         await loadPaymentHistory();
         await loadUserFunds();
         await loadSavingsData();
         await refreshMemberDataFromSupabase();
         await checkDueNotifications();
-        
-        console.log('✅ পেমেন্টের পর ব্যালেন্স রিফ্রেশ সম্পন্ন!');
-        
-    } catch(e) {
+    } catch (e) {
         console.error('❌ পেমেন্ট এরর:', e);
         showToast('পেমেন্ট জমা দিতে ব্যর্থ: ' + e.message, 'error');
     } finally {
         if (btn) {
             btn.disabled = false;
-            btn.innerHTML = originalText || 'জমা দিন';
+            btn.innerHTML = originalText;
         }
     }
 }
@@ -14314,12 +14165,12 @@ async function generateStatement() {
             profitRes
         ] = await Promise.all([
             // ৫ক. সঞ্চয় জমা
-            client.from('payments')
-                .select('*')
-                .eq('member_id', currentUser.id)
-                .eq('status', 'approved')
-                .gte('submitted_at', fromDateTime)
-                .lte('submitted_at', toDateTime),
+            callMemberSession('list-payments', {
+                status: 'approved',
+                from: fromDateTime,
+                to: toDateTime
+            }).then(result => ({ data: result.payments || [], error: null }))
+              .catch(error => ({ data: null, error })),
             
             // ৫খ. উত্তোলন
             client.from('withdrawals')
