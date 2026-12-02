@@ -4751,9 +4751,10 @@ async function countStatementTransactions() {
     
     try {
         const [p, w, l, lp, t1, t2, b, pr] = await Promise.all([
-            client.from('payments').select('id', { count: 'exact', head: true })
-                .eq('member_id', currentUser.id).eq('status', 'approved')
-                .gte('submitted_at', fromDateTime).lte('submitted_at', toDateTime),
+            callMemberSession('list-payments', {
+                status: 'approved', from: fromDateTime, to: toDateTime
+            }).then(result => ({ count: (result.payments || []).length }))
+              .catch(error => { console.error('Payment count API:', error); return { count: 0 }; }),
             client.from('withdrawals').select('id', { count: 'exact', head: true })
                 .eq('member_id', currentUser.id).eq('status', 'approved')
                 .gte('approved_at', fromDateTime).lte('approved_at', toDateTime),
@@ -5698,20 +5699,10 @@ async function checkMonthlySavingsDue(container) {
         // ✅ কারেন্ট সদস্যদের জন্য সর্বশেষ জমা দেখান
         if (isCurrentMember) {
             // সর্বশেষ approved পেমেন্ট খুঁজুন
-            const { data: lastPayment, error: lastError } = await client
-                .from('payments')
-                .select('amount, month, year, submitted_at, status')
-                .eq('member_id', currentUser.id)
-                .eq('status', 'approved')
-                .order('submitted_at', { ascending: false })
-                .limit(1);
-            
-            if (lastError) {
-                console.error('❌ সর্বশেষ পেমেন্ট লোড error:', lastError);
-                return;
-            }
-            
-            if (lastPayment && lastPayment.length > 0) {
+            const paymentResult = await callMemberSession('list-payments', { status: 'approved' });
+            const lastPayment = paymentResult.payments || [];
+
+            if (lastPayment.length > 0) {
                 const payment = lastPayment[0];
                 const date = new Date(payment.submitted_at);
                 const banglaDate = date.toLocaleDateString('bn-BD', {
@@ -5771,14 +5762,10 @@ async function checkMonthlySavingsDue(container) {
         // মেয়াদী সদস্যদের জন্য বকেয়া চেক (পুরোনো কোড)
         // ============================================================
         
-        const { data: payment } = await client
-            .from('payments')
-            .select('id, status, submitted_at')
-            .eq('member_id', currentUser.id)
-            .eq('month', currentMonth)
-            .eq('year', currentYear.toString())
-            .order('submitted_at', { ascending: false })
-            .limit(1);
+        const paymentResult = await callMemberSession('list-payments', { year: String(currentYear) });
+        const payment = (paymentResult.payments || [])
+            .filter(p => p.month === currentMonth)
+            .sort((a, b) => new Date(b.submitted_at || 0) - new Date(a.submitted_at || 0));
         
         const today = now.getDate();
         const isDue = today >= 25;
@@ -7813,11 +7800,8 @@ async function loadSavingsData() {
         let totalMonthsSinceJoin = (currentYear - joinYear) * 12 + (currentMonth - joinMonth) + 1;
         if(totalMonthsSinceJoin < 0) totalMonthsSinceJoin = 0;
         
-        const { data: approvedPayments } = await client
-            .from('payments')
-            .select('amount, month, year')
-            .eq('member_id', currentUser.id)
-            .eq('status', 'approved');
+        const savingsPaymentResult = await callMemberSession('list-payments', { status: 'approved' });
+        const approvedPayments = savingsPaymentResult.payments || [];
         
         let paidMonthsCount = 0, totalPaid = 0;
         if(approvedPayments && approvedPayments.length > 0) {
@@ -13527,13 +13511,10 @@ async function openInternalTransferModal(type) {
     
     if (isTermMember && availableBalance > 0) {
         // ✅ Approved মাসগুলো লোড
-        const { data: approvedPayments } = await client
-            .from('payments')
-            .select('month, year')
-            .eq('member_id', currentUser.id)
-            .eq('status', 'approved');
+        const approvedPaymentResult = await callMemberSession('list-payments', { status: 'approved' });
+        const approvedPayments = approvedPaymentResult.payments || [];
         
-        const approvedMonths = (approvedPayments || []).map(
+        const approvedMonths = approvedPayments.map(
             p => `${p.month}-${p.year}`
         );
         
