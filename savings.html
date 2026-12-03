@@ -461,7 +461,7 @@ async function loadParamsFromURL() {
         // Public savings view may expose the member key as either member_id
         // or id depending on its deployed view definition. Normalize both.
         const loadedMemberId = currentMember?.member_id ?? currentMember?.id ?? null;
-        const normalizeMemberKey = value => String(value ?? '').trim().toUpperCase();
+        const normalizeMemberKey = value => String(value ?? '').replace(/[\\s-]/g, '').trim().toUpperCase();
         if (!currentMember || normalizeMemberKey(loadedMemberId) !== normalizeMemberKey(sessionMemberId)) {
             console.error('Member dashboard identity mismatch:', {
                 sessionMemberId,
@@ -473,10 +473,7 @@ async function loadParamsFromURL() {
             return;
         }
 
-        // Keep the canonical member_id available for the payment payload.
-        if (!currentMember.member_id && currentMember.id) {
-            currentMember.member_id = String(currentMember.id);
-        }
+        // Keep the actual text member_id from the savings view; never substitute numeric row id.
         currentMember.user_uuid = memberSession.user_uuid || null;
         const backLink = document.getElementById('backHomeLink');
         if (backLink) {
@@ -741,12 +738,24 @@ async function searchMember() {
             data = res.data && res.data[0] ? res.data[0] : null;
             error = res.error;
         } else {
-            const res = await sb.from('public_members_savings').select('*').eq('member_id', searchTerm).limit(1);
-            data = res.data && res.data[0] ? res.data[0] : null;
-            error = res.error;
+            // সদস্য আইডির মূল ফরম্যাট (স্পেস/হাইফেনসহ) আগে খুঁজুন।
+            // এরপর পুরোনো/নরমালাইজড ফরম্যাট দিয়ে fallback করুন।
+            const memberIdCandidates = [...new Set([rawInput, searchTerm])];
+            for (const candidate of memberIdCandidates) {
+                const res = await sb.from('public_members_savings').select('*').eq('member_id', candidate).limit(1);
+                if (res.error) {
+                    error = res.error;
+                    break;
+                }
+                if (res.data && res.data[0]) {
+                    data = res.data[0];
+                    break;
+                }
+            }
             if (!data && !error) {
                 const res2 = await sb.from('public_members_savings').select('*').eq('mobile', searchTerm).limit(1);
                 data = res2.data && res2.data[0] ? res2.data[0] : null;
+                error = res2.error;
             }
         }
         
