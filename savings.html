@@ -432,7 +432,9 @@ async function loadParamsFromURL() {
         isMemberDashboardMode = true;
         let memberSession = null;
         try {
-            memberSession = JSON.parse(sessionStorage.getItem('tukn_logged_member') || 'null');
+            const rawSession = sessionStorage.getItem('tukn_logged_member') ||
+                localStorage.getItem('tukn_logged_member');
+            memberSession = rawSession ? JSON.parse(rawSession) : null;
         } catch (e) {
             console.error('❌ Member session parse error:', e);
         }
@@ -443,8 +445,10 @@ async function loadParamsFromURL() {
             setTimeout(() => { window.location.href = 'login.html'; }, 1200);
             return;
         }
-        if (!memberSession.user_uuid) {
-            showToast('❌ আপনার নিরাপদ সদস্য পরিচয় পাওয়া যায়নি। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।', 'error');
+        // Payment submission is verified by the server-signed member token.
+        // Do not block on user_uuid: older valid sessions may not contain it.
+        if (!memberSession.member_session_token) {
+            showToast('❌ নিরাপদ সদস্য সেশন পাওয়া যায়নি। লগআউট করে পুনরায় লগইন করুন।', 'error');
             return;
         }
 
@@ -1057,7 +1061,7 @@ async function generateSlip() {
             if (typeof QRCode !== 'undefined') {
                 qrDiv.innerHTML = '';
                 new QRCode(qrDiv, {
-                    text: JSON.stringify({ slip: slipNumber, code: verificationCode, member: currentMember.member_id, amount: totalAmount, type: selectedMemberType, year: selectedYear, branch: slipBranchName }),
+                    text: verificationCode,
                     width: 80, height: 80
                 });
             }
@@ -1106,7 +1110,67 @@ async function savePaymentToSupabase(months, amount, method, details, slipNo, ve
     const sb = await initSupabase();
     if (!sb) throw new Error('Supabase client not initialized');
     if (!currentMember.branch_id) throw new Error('❌ আপনার ব্রাঞ্চ সেট করা নেই!');
-    if (isMemberDashboardMode && !currentMember.user_uuid) throw new Error('আপনার নিরাপদ সদস্য পরিচয় পাওয়া যায়নি। আবার লগইন করুন।');
+
+    // Member dashboard payments must go through the server-verified Edge Function.
+    // This avoids trusting a browser-supplied UUID and uses the signed member token.
+    if (isMemberDashboardMode) {
+        let savedSession = null;
+        try {
+            const raw = sessionStorage.getItem('tukn_logged_member') ||
+                localStorage.getItem('tukn_logged_member');
+            savedSession = raw ? JSON.parse(raw) : null;
+        } catch (_) {}
+        const memberToken = savedSession?.member_session_token;
+        if (!memberToken) {
+            throw new Error('নিরাপদ সদস্য সেশন পাওয়া যায়নি। লগআউট করে পুনরায় লগইন করুন।');
+        }
+
+        const paymentItems = memberType === 'current'
+            ? [{
+                month: 'কারেন্ট জমা',
+                year: String(new Date().getFullYear()),
+                amount: Number(amount)
+            }]
+            : months.map(month => ({
+                month,
+                year: String(selectedYear),
+                amount: Number(currentMember.monthly_savings || 500)
+            }));
+
+        const payload = paymentItems.map(item => ({
+            ...item,
+            payment_method: method,
+            sender_mobile: details.sender_mobile || null,
+            transaction_id: details.transaction_id || null,
+            bank_name: details.bank_name || null,
+            branch_name: details.branch_name || null,
+            account_number: details.account_number || null,
+            account_name: details.account_name || null,
+            receiver_id: details.receiver_id || null,
+            receiver_name: details.receiver_name || null,
+            receiver_mobile: details.receiver_mobile || null
+        }));
+
+        const { data, error } = await sb.functions.invoke('member-session', {
+            body: { action: 'submit-payments', payments: payload },
+            headers: { 'x-member-session': memberToken }
+        });
+
+        if (error) {
+            let message = error.message || 'পেমেন্ট জমা দিতে ব্যর্থ হয়েছে';
+            try {
+                const response = error.context;
+                if (response && typeof response.json === 'function') {
+                    const body = await response.json();
+                    if (body?.error) message = body.error;
+                }
+            } catch (_) {}
+            throw new Error(message);
+        }
+        if (data?.error) throw new Error(data.error);
+        if (!data?.success) throw new Error('সার্ভার পেমেন্ট জমা নিশ্চিত করেনি');
+        return data;
+    }
 
     const memberBranchName = await getBranchName(currentMember.branch_id);
     let successCount = 0, errors = [];
