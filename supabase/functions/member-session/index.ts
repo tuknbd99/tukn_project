@@ -138,8 +138,26 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: "Invalid credentials or inactive member" }, 401, cors);
     }
 
+    // Fetch the trusted member UUID from the database rather than relying on
+    // the login RPC payload, which may omit user_uuid in older deployments.
+    const { data: verifiedMember, error: verifiedMemberError } = await adminClient
+      .from("members")
+      .select("member_id,user_uuid,status")
+      .eq("member_id", String(member.member_id))
+      .maybeSingle();
+
+    if (verifiedMemberError || !verifiedMember?.user_uuid ||
+        (verifiedMember.status !== "active" && verifiedMember.status !== "approved")) {
+      console.error("Secure member identity lookup failed:", verifiedMemberError?.message || "UUID missing");
+      return jsonResponse({ error: "নিরাপদ সদস্য পরিচয় যাচাই করা যায়নি" }, 403, cors);
+    }
+
     const token = await issueToken(String(member.member_id), signingSecret);
-    return jsonResponse({ token, expires_in: 43200 }, 200, cors);
+    return jsonResponse({
+      token,
+      user_uuid: verifiedMember.user_uuid,
+      expires_in: 43200,
+    }, 200, cors);
   }
 
   // Every action below requires a valid server-signed member token.
