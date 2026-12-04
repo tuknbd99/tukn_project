@@ -7,7 +7,7 @@ language sql
 stable
 security definer
 set search_path = public, pg_temp
-as $
+as $contact_links$
   select exists (
     select 1
     from public.admins a
@@ -21,7 +21,7 @@ as $
       or coalesce(a.permissions, '{}'::jsonb) @> jsonb_build_object('contactLinks', true)
     )
   );
-$;
+$contact_links$;
 
 revoke all on function public.can_manage_site_contact_links() from public;
 grant execute on function public.can_manage_site_contact_links() to authenticated;
