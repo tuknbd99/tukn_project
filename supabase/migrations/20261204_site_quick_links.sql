@@ -12,20 +12,9 @@ CREATE TABLE IF NOT EXISTS public.site_quick_links (
 
 ALTER TABLE public.site_quick_links ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "Public can read active quick links" ON public.site_quick_links;
-CREATE POLICY "Public can read active quick links"
-ON public.site_quick_links FOR SELECT TO anon, authenticated
-USING (is_active = true);
-
-DROP POLICY IF EXISTS "Admins manage quick links" ON public.site_quick_links;
-CREATE POLICY "Admins manage quick links"
-ON public.site_quick_links FOR ALL TO authenticated
-USING (public.is_admin())
-WITH CHECK (public.is_admin());
-
-GRANT SELECT ON public.site_quick_links TO anon, authenticated;
-GRANT INSERT, UPDATE, DELETE ON public.site_quick_links TO authenticated;
-GRANT USAGE, SELECT ON SEQUENCE public.site_quick_links_id_seq TO authenticated;
+-- RLS is enabled. Policies are intentionally left for the project owner to define.
+-- Add the SELECT / INSERT / UPDATE / DELETE grants and RLS policies
+-- according to your own admin authorization rules before enabling this feature.
 
 INSERT INTO public.site_quick_links (title, url, icon, sort_order)
 SELECT v.title, v.url, v.icon, v.sort_order
