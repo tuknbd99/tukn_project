@@ -138,7 +138,7 @@
             welfareFund: true, economy: true, admins: true,
             slider: true, notices: true, leadership: true,
             about: true, complaints: true, settings: true,
-            career: true, events: true, allTables: true,
+            career: true, events: true, allTables: true, contactLinks: true,
             auditLogs: true, backup: true
         };
 
@@ -354,25 +354,29 @@
                 
                 const authEmail = admin.email;
 
+                // 🔐 RLS-সুরক্ষিত অ্যাডমিন প্যানেলে প্রবেশের আগে Supabase Auth session বাধ্যতামূলক।
                 if (!authEmail) {
-                    console.error('❌ admin.email নেই — Auth session তৈরি করা যাবে না');
-                    console.warn('⚠️ Auth session ছাড়াই লগইন হবে');
-                } else {
-                    console.log('   Auth email:', authEmail);
-                    
-                    const { data: authData, error: authError } = await client.auth.signInWithPassword({
-                        email: authEmail,
-                        password: password
-                    });
-                    
-                    if (authError) {
-                        console.error('❌ Auth error:', authError.message);
-                        showToast('⚠️ Auth session তৈরি ব্যর্থ — কিছু ফিচার কাজ নাও করতে পারে', 'warning');
-                    } else {
-                        console.log('✅ Step 2 complete: Auth session created');
-                        console.log('   User ID:', authData.user?.id);
-                    }
+                    throw new Error('এই অ্যাডমিন অ্যাকাউন্টে Auth ইমেইল সংযুক্ত নেই। সুপার অ্যাডমিনের মাধ্যমে অ্যাকাউন্টটি ঠিক করুন।');
                 }
+
+                const { data: authData, error: authError } = await client.auth.signInWithPassword({
+                    email: authEmail,
+                    password: password
+                });
+
+                if (authError || !authData?.user?.id) {
+                    console.error('❌ Supabase Auth session failed:', authError?.message);
+                    try { await client.auth.signOut(); } catch (_) {}
+                    throw new Error('Supabase Auth সেশন তৈরি হয়নি। অ্যাডমিনের ইমেইল ও পাসওয়ার্ড Auth অ্যাকাউন্টের সঙ্গে মিলিয়ে নিন।');
+                }
+
+                const expectedAuthId = admin.auth_user_id || admin.admin_uuid || null;
+                if (expectedAuthId && String(expectedAuthId) !== String(authData.user.id)) {
+                    try { await client.auth.signOut(); } catch (_) {}
+                    throw new Error('এই অ্যাডমিনের Auth পরিচয় ডেটাবেজের রেকর্ডের সঙ্গে মিলছে না। সুপার অ্যাডমিনের সহায়তা নিন।');
+                }
+
+                console.log('✅ Supabase Auth session verified:', authData.user.id);
 
                 // ✅ Permissions তৈরি
                 let permissions = admin.permissions || {};
@@ -391,6 +395,7 @@
                     status: admin.status,
                     permissions: permissions,
                     admin_uuid: admin.admin_uuid,
+                    auth_user_id: authData.user.id,
                     email: authEmail,
                     login_time: new Date().toISOString(),
                     login_type: 'admin'
