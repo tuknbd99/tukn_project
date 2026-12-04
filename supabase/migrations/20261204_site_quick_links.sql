@@ -5,27 +5,17 @@ CREATE TABLE IF NOT EXISTS public.site_quick_links (
   title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 80),
   url text NOT NULL CHECK (char_length(url) BETWEEN 1 AND 500 AND url !~* '^\\s*javascript:'),
   icon text NOT NULL DEFAULT 'fa-link',
+  category text NOT NULL DEFAULT 'অন্যান্য',
   sort_order integer NOT NULL DEFAULT 0,
   is_active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.site_quick_links ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT 'অন্যান্য';
 ALTER TABLE public.site_quick_links ENABLE ROW LEVEL SECURITY;
 
 -- RLS is enabled. Policies are intentionally left for the project owner to define.
 -- Add the SELECT / INSERT / UPDATE / DELETE grants and RLS policies
 -- according to your own admin authorization rules before enabling this feature.
 
-INSERT INTO public.site_quick_links (title, url, icon, sort_order)
-SELECT v.title, v.url, v.icon, v.sort_order
-FROM (VALUES
- ('সদস্য নিবন্ধন','member-signup.html','fa-user-plus',10),
- ('সঞ্চয় জমা দিন','savings.html','fa-piggy-bank',20),
- ('লোন আবেদন','loan-application.html','fa-hand-holding-usd',30),
- ('কিতাব আবেদন','book-order.html','fa-book',40),
- ('মাদরাসা তথ্য','madrasa-form.html','fa-school',50),
- ('মতামত ও অভিযোগ','#','fa-comment-dots',60),
- ('অর্থনীতি ড্যাশবোর্ড','#','fa-chart-line',70),
- ('আমাদের সম্পর্কে','#','fa-info-circle',80)
-) AS v(title,url,icon,sort_order)
-WHERE NOT EXISTS (SELECT 1 FROM public.site_quick_links);
+-- Add actual institutional URLs from the admin panel; no generic internal links are seeded.
