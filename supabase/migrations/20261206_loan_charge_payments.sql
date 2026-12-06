@@ -375,3 +375,104 @@ BEGIN
     END) DESC;
 END;
 $function$;
+
+-- Atomically approve one full upfront charge and synchronize the application flags.
+-- Normal admins cannot approve a charge they entered; super admins may act directly.
+CREATE OR REPLACE FUNCTION public.approve_loan_charge_payment(
+    p_payment_id bigint,
+    p_approved_by text DEFAULT NULL
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+    v_payment public.loan_charge_payments%ROWTYPE;
+    v_loan public.loan_applications%ROWTYPE;
+    v_admin_role text;
+BEGIN
+    SELECT lower(COALESCE(a.role, ''))
+    INTO v_admin_role
+    FROM public.admins a
+    WHERE a.auth_user_id = auth.uid()
+      AND a.status = 'active'
+      AND lower(COALESCE(a.role, '')) IN ('admin', 'super_admin', 'অ্যাডমিন', 'সুপার অ্যাডমিন')
+    LIMIT 1;
+
+    IF v_admin_role IS NULL THEN
+        RAISE EXCEPTION 'অনুমোদনের জন্য সক্রিয় অ্যাডমিন অ্যাকাউন্ট প্রয়োজন';
+    END IF;
+
+    SELECT * INTO v_payment
+    FROM public.loan_charge_payments
+    WHERE id = p_payment_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'চার্জ জমার রেকর্ড পাওয়া যায়নি';
+    END IF;
+
+    IF v_payment.status <> 'pending_verification' THEN
+        RAISE EXCEPTION 'এই চার্জটি পেন্ডিং অবস্থায় নেই';
+    END IF;
+
+    IF v_admin_role NOT IN ('super_admin', 'সুপার অ্যাডমিন')
+       AND v_payment.entered_by_user = auth.uid() THEN
+        RAISE EXCEPTION 'নিজের এন্ট্রি নিজে অনুমোদন করা যাবে না';
+    END IF;
+
+    SELECT * INTO v_loan
+    FROM public.loan_applications
+    WHERE id = v_payment.loan_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'সংশ্লিষ্ট লোন পাওয়া যায়নি';
+    END IF;
+
+    IF v_payment.charge_type = 'profit' THEN
+        IF ROUND(v_payment.amount, 2) <> ROUND(COALESCE(v_loan.profit_amount, 0), 2) THEN
+            RAISE EXCEPTION 'লভ্যাংশের জমার পরিমাণ নির্ধারিত টাকার সঙ্গে মিলছে না';
+        END IF;
+    ELSIF v_payment.charge_type = 'service_charge' THEN
+        IF ROUND(v_payment.amount, 2) <> ROUND(COALESCE(v_loan.service_charge, 0), 2) THEN
+            RAISE EXCEPTION 'সার্ভিস চার্জের জমার পরিমাণ নির্ধারিত টাকার সঙ্গে মিলছে না';
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'চার্জের ধরন সঠিক নয়';
+    END IF;
+
+    UPDATE public.loan_charge_payments
+    SET status = 'approved',
+        approved_by = COALESCE(p_approved_by, 'Admin'),
+        approved_by_user = auth.uid(),
+        approved_at = NOW(),
+        updated_at = NOW()
+    WHERE id = p_payment_id;
+
+    IF v_payment.charge_type = 'profit' THEN
+        UPDATE public.loan_applications
+        SET profit_paid = TRUE,
+            profit_paid_at = NOW(),
+            updated_at = NOW()
+        WHERE id = v_payment.loan_id;
+    ELSE
+        UPDATE public.loan_applications
+        SET service_charge_paid = TRUE,
+            service_charge_paid_at = NOW(),
+            updated_at = NOW()
+        WHERE id = v_payment.loan_id;
+    END IF;
+
+    -- Once both one-time charges have been approved, the principal-only
+    -- installment schedule becomes available on the member repayment page.
+    UPDATE public.loan_applications
+    SET emi_created = TRUE,
+        emi_created_at = COALESCE(emi_created_at, NOW()),
+        updated_at = NOW()
+    WHERE id = v_payment.loan_id
+      AND profit_paid = TRUE
+      AND service_charge_paid = TRUE;
+END;
+$function$;
