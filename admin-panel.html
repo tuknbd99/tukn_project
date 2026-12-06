@@ -4817,6 +4817,10 @@ body.dark-mode .all-clear-box p {
         <div class="content-card">
             <div class="card-header no-print"><h3><i class="fas fa-hand-holding-usd mr-2"></i>পেন্ডিং লোন পেমেন্ট সমূহ</h3><button onclick="loadPendingLoanPayments()" class="btn btn-info btn-sm"><i class="fas fa-sync-alt mr-1"></i> রিফ্রেশ</button></div>
             <div class="p-4"><div id="pendingLoanPaymentsList"><div class="text-center py-8"><div class="loading-spinner"></div><p class="text-gray-500 mt-2">লোড হচ্ছে...</p></div></div></div>
+            <div class="content-card mt-4">
+                <div class="card-header no-print"><h3><i class="fas fa-file-invoice-dollar mr-2"></i>লভ্যাংশ ও সার্ভিস চার্জ যাচাই</h3><button onclick="loadPendingLoanCharges()" class="btn btn-info btn-sm">রিফ্রেশ</button></div>
+                <div class="p-4"><div id="pendingLoanChargesList"><div class="text-gray-500 text-center py-4">চার্জের আবেদন লোড হচ্ছে...</div></div></div>
+            </div>
         </div>
     </div>
 
@@ -15052,9 +15056,9 @@ async function openLoanApprovalModal(loanId) {
                                 </div>
                             </div>
                             <div class="mt-2 text-center p-2 bg-amber-50 rounded border border-amber-200">
-                                <div class="text-xs text-gray-500">📊 আনুমানিক মাসিক EMI</div>
+                                <div class="text-xs text-gray-500">📊 আনুমানিক প্রতি কিস্তি</div>
                                 <div class="font-bold text-amber-700 text-lg" id="previewEmiAmount">
-                                    ${formatAmountWithText(calculateEMIForPreview(originalAmount, profitRate, durationMonths))}
+                                    ${formatAmountWithText(calculateEMIForPreview(originalAmount, profitRate, durationMonths, loan.installment_count))}
                                 </div>
                             </div>
                         </div>
@@ -15099,13 +15103,12 @@ async function openLoanApprovalModal(loanId) {
 // ============================================================
 // ✅ EMI প্রিভিউ ক্যালকুলেটর
 // ============================================================
-function calculateEMIForPreview(amount, profitRate, durationMonths) {
-    const monthlyRate = (profitRate / 100) / 12;
-    if (monthlyRate > 0 && durationMonths > 0) {
-        return (amount * monthlyRate * Math.pow(1 + monthlyRate, durationMonths)) /
-               (Math.pow(1 + monthlyRate, durationMonths) - 1);
-    }
-    return durationMonths > 0 ? amount / durationMonths : 0;
+function calculateEMIForPreview(amount, profitRate, durationMonths, installmentCount = null) {
+    // নতুন নীতি: EMI-তে মুনাফা নয়, শুধু মূলধন থাকবে।
+    const count = Number(installmentCount) > 0 ? Number(installmentCount) : Number(durationMonths);
+    return count > 0
+        ? Math.round((Number(amount) / count) * 100) / 100
+        : Number(amount) || 0;
 }
 
 // ============================================================
@@ -15197,18 +15200,21 @@ async function confirmLoanApproval(loanId, originalAmount, profitRate, durationM
         
         const adminName = currentAdmin?.username || currentAdmin?.full_name || 'সুপার অ্যাডমিন';
         
-        // ✅ EMI ক্যালকুলেশন
-        const monthlyRate = (profitRate / 100) / 12;
-        let emiAmount;
-        if (monthlyRate > 0 && durationMonths > 0) {
-            emiAmount = (newAmount * monthlyRate * Math.pow(1 + monthlyRate, durationMonths)) /
-                        (Math.pow(1 + monthlyRate, durationMonths) - 1);
-        } else {
-            emiAmount = durationMonths > 0 ? newAmount / durationMonths : newAmount;
-        }
-        
-        const totalPayable = emiAmount * durationMonths;
-        const profitAmount = totalPayable - newAmount;
+        // নতুন লোন নীতি: মুনাফা ও সার্ভিস চার্জ এককালীন; EMI শুধু মূলধন।
+        // installment_count আবেদনের কিস্তির ধরন অনুযায়ী নির্ধারিত হবে।
+        const installmentType = loan.installment_type || 'monthly';
+        const installmentCount = Number(loan.installment_count) > 0
+            ? Number(loan.installment_count)
+            : (installmentType === 'weekly' ? Math.round(durationMonths * 4.33)
+                : installmentType === 'quarterly' ? Math.ceil(durationMonths / 3)
+                : installmentType === 'half_yearly' ? Math.ceil(durationMonths / 6)
+                : installmentType === 'yearly' ? Math.ceil(durationMonths / 12)
+                : Math.max(1, Number(durationMonths) || 1));
+        const safeProfitRate = Math.max(0, Number(profitRate) || 0);
+        const profitAmount = Math.round(newAmount * safeProfitRate) / 100;
+        const serviceCharge = Math.round(newAmount) / 100; // ১% সার্ভিস চার্জ
+        const emiAmount = Math.round((newAmount / installmentCount) * 100) / 100;
+        const totalPayable = Math.round((newAmount + profitAmount + serviceCharge) * 100) / 100;
         
         // ✅ Adjustment history
         const historyEntry = {
@@ -15229,8 +15235,19 @@ async function confirmLoanApproval(loanId, originalAmount, profitRate, durationM
             amount: newAmount,
             original_amount: loan.original_amount || originalAmount,
             total_amount: totalPayable,
-            emi_amount: Math.round(emiAmount * 100) / 100,
+            total_payable: totalPayable,
+            emi_amount: emiAmount,
+            installment_count: installmentCount,
+            profit_rate: safeProfitRate,
             profit_amount: Math.round(profitAmount * 100) / 100,
+            service_charge: Math.round(serviceCharge * 100) / 100,
+            accounting_policy: 'upfront_principal_only',
+            profit_paid: false,
+            profit_paid_at: null,
+            service_charge_paid: false,
+            service_charge_paid_at: null,
+            emi_created: false,
+            remaining_balance: newAmount,
             approved_by: adminName,
             approved_at: getBangladeshTime(),
             adjustment_history: [...existingHistory, historyEntry],
@@ -15729,6 +15746,7 @@ if (loan.status === 'pending') {
             container.innerHTML = '<div class="text-red-500 p-4 text-center">❌ সংযোগ সমস্যা!</div>'; 
             return; 
         }
+        await loadPendingLoanCharges();
         try {
             const { data: payments, error } = await client
                 .from('loan_payments')
@@ -15793,6 +15811,89 @@ if (loan.status === 'pending') {
         }
     }
 
+    async function loadPendingLoanCharges() {
+        const container = document.getElementById('pendingLoanChargesList');
+        if (!container) return;
+        const client = initSupabaseClient();
+        if (!client) { container.innerHTML = '<p class="text-red-500">Supabase সংযোগ পাওয়া যায়নি।</p>'; return; }
+        container.innerHTML = '<p class="text-gray-500 text-center py-4">লোড হচ্ছে...</p>';
+        try {
+            const { data: charges, error } = await client
+                .from('loan_charge_payments')
+                .select('*')
+                .eq('status', 'pending_verification')
+                .order('created_at', { ascending: false });
+            if (error) throw error;
+            if (!charges || !charges.length) {
+                container.innerHTML = '<p class="text-center text-gray-500 py-5">কোনো পেন্ডিং চার্জ জমা নেই।</p>';
+                return;
+            }
+            const loanIds = [...new Set(charges.map(c => c.loan_id))];
+            const { data: loans, error: loanError } = await client
+                .from('loan_applications')
+                .select('id,member_id,member_name,amount')
+                .in('id', loanIds);
+            if (loanError) throw loanError;
+            const loanMap = Object.fromEntries((loans || []).map(l => [l.id, l]));
+            container.innerHTML = '<div class="table-scroll"><table class="data-table"><thead><tr><th>তারিখ</th><th>সদস্য</th><th>চার্জ</th><th>পরিমাণ</th><th>মাধ্যম/রেফারেন্স</th><th>প্রেরক</th><th>অ্যাকশন</th></tr></thead><tbody>' +
+                charges.map(c => {
+                    const loan = loanMap[c.loan_id] || {};
+                    return '<tr>' +
+                        '<td>' + (c.created_at ? new Date(c.created_at).toLocaleString('bn-BD') : '-') + '</td>' +
+                        '<td><strong>' + (loan.member_name || '-') + '</strong><br><small>' + (loan.member_id || '-') + '</small></td>' +
+                        '<td>' + (c.charge_type === 'profit' ? 'লভ্যাংশ' : 'সার্ভিস চার্জ') + '</td>' +
+                        '<td>৳' + Number(c.amount || 0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + '</td>' +
+                        '<td>' + (c.payment_method || '-') + '<br><small>' + (c.transaction_id || c.account_number || '-') + '</small></td>' +
+                        '<td>' + (c.sender_mobile || '-') + '</td>' +
+                        '<td><button class="btn btn-success btn-sm" onclick="approveLoanChargePayment(' + c.id + ')">অনুমোদন</button> ' +
+                        '<button class="btn btn-danger btn-sm" onclick="rejectLoanChargePayment(' + c.id + ')">বাতিল</button></td>' +
+                    '</tr>';
+                }).join('') + '</tbody></table></div>';
+        } catch (e) {
+            console.error('Load pending loan charges error:', e);
+            container.innerHTML = '<p class="text-red-500 text-center py-4">চার্জের তালিকা লোড হয়নি: ' + (e.message || 'অজানা ত্রুটি') + '</p>';
+        }
+    }
+
+    async function approveLoanChargePayment(paymentId) {
+        const client = initSupabaseClient();
+        if (!client || !confirm('এই লভ্যাংশ/সার্ভিস চার্জ অনুমোদন করবেন?')) return;
+        try {
+            const { error } = await client.rpc('approve_loan_charge_payment', {
+                p_payment_id: Number(paymentId),
+                p_approved_by: currentAdmin?.username || 'Admin'
+            });
+            if (error) throw error;
+            showToast('চার্জ অনুমোদিত হয়েছে এবং লোনের হিসাব আপডেট হয়েছে।', 'success');
+            await loadPendingLoanCharges();
+            await loadAllLoans();
+            await loadLoanCollectionReport();
+            await updateAllBadges();
+        } catch (e) {
+            console.error('Approve loan charge error:', e);
+            showToast(e.message || 'চার্জ অনুমোদন করা যায়নি।', 'error');
+        }
+    }
+
+    async function rejectLoanChargePayment(paymentId) {
+        const reason = prompt('বাতিলের কারণ লিখুন:');
+        if (reason === null) return;
+        const client = initSupabaseClient();
+        if (!client) return;
+        try {
+            const { error } = await client.from('loan_charge_payments')
+                .update({ status: 'rejected', reject_reason: reason, updated_at: new Date().toISOString() })
+                .eq('id', Number(paymentId))
+                .eq('status', 'pending_verification');
+            if (error) throw error;
+            showToast('চার্জ জমাটি বাতিল করা হয়েছে।', 'success');
+            await loadPendingLoanCharges();
+        } catch (e) {
+            console.error('Reject loan charge error:', e);
+            showToast(e.message || 'চার্জ বাতিল করা যায়নি।', 'error');
+        }
+    }
+
     async function approveLoanPayment(paymentId) {
         const id = parseInt(paymentId);
         if (isNaN(id) || id <= 0) {
@@ -15805,11 +15906,15 @@ if (loan.status === 'pending') {
         try {
             const { data: checkPayment, error: checkError } = await client
                 .from('loan_payments')
-                .select('id, loan_id, total_amount, emi_amount')
+                .select('id, loan_id, status, total_amount, emi_amount')
                 .eq('id', id)
                 .maybeSingle();
             if (checkError || !checkPayment) {
                 showToast('❌ পেমেন্ট খুঁজে পাওয়া যায়নি!', 'error');
+                return;
+            }
+            if (['approved', 'paid'].includes(String(checkPayment.status || '').toLowerCase())) {
+                showToast('এই কিস্তি ইতিমধ্যে অনুমোদিত হয়েছে।', 'warning');
                 return;
             }
             const { error: updateError } = await client
@@ -15817,18 +15922,8 @@ if (loan.status === 'pending') {
                 .update({ status: 'approved', approved_by: currentAdmin?.username || 'system', approved_at: getBangladeshTime() })
                 .eq('id', id);
             if (updateError) throw updateError;
-            if (checkPayment && checkPayment.loan_id) {
-                const totalAmount = checkPayment.total_amount || checkPayment.emi_amount || 0;
-                const { data: loan, error: loanError } = await client
-                    .from('loan_applications')
-                    .select('remaining_balance')
-                    .eq('id', checkPayment.loan_id)
-                    .single();
-                if (!loanError && loan) {
-                    const newRemaining = Math.max(0, (loan.remaining_balance || 0) - totalAmount);
-                    await client.from('loan_applications').update({ remaining_balance: newRemaining }).eq('id', checkPayment.loan_id);
-                }
-            }
+            // remaining_balance DB trigger দ্বারা emi_amount (শুধু মূলধন) অনুযায়ী আপডেট হবে।
+            // এখানে total_amount দিয়ে দ্বিতীয়বার বিয়োগ করা যাবে না।
             showToast('✅ লোন পেমেন্ট অনুমোদিত হয়েছে!', 'success');
             loadPendingLoanPayments();
             loadAllLoans();
