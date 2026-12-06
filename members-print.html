@@ -914,10 +914,6 @@ function isPostedReferralBonus(row) {
     return !status || ['approved', 'completed', 'paid'].includes(status);
 }
 
-function isSettledLoanPayment(row) {
-    return ['approved', 'paid'].includes(String(row?.status || '').trim().toLowerCase());
-}
-
 async function loadSelectedMembersTransactions(client, members) {
     const memberIds = [...new Set(members.map(m => m.member_id).filter(Boolean))];
     const result = Object.fromEntries(memberIds.map(id => [id, []]));
@@ -925,9 +921,7 @@ async function loadSelectedMembersTransactions(client, members) {
 
     const queries = await Promise.all([
         fetchAllTransactionPages(() => client.from('payments').select('*').in('member_id', memberIds)),
-        fetchAllTransactionPages(() => client.from('loan_applications').select('*').in('member_id', memberIds)),
         fetchAllTransactionPages(() => client.from('withdrawals').select('*').in('member_id', memberIds)),
-        fetchAllTransactionPages(() => client.from('loan_payments').select('*, loan_applications!inner(member_id, member_name)').in('loan_applications.member_id', memberIds)),
         fetchAllTransactionPages(() => client.from('referral_bonus_log').select('*').in('member_id', memberIds)),
         fetchAllTransactionPages(() => client.from('profit_distribution_history').select('*').in('member_id', memberIds)),
         // admin_balance_adjustments ইচ্ছাকৃতভাবে প্রিন্টে আনা হয় না: এটি অভ্যন্তরীণ ম্যানুয়াল হিসাব।
@@ -948,43 +942,27 @@ async function loadSelectedMembersTransactions(client, members) {
         method: p.payment_method || '-', reference: p.transaction_id || p.voucher_slip_no || '-',
         status: 'অনুমোদিত', source: 'পেমেন্ট'
     }));
-    queries[1].forEach(l => add(l.member_id, {
-        approved: ['approved', 'active'].includes(String(l.status || '').trim().toLowerCase()), date: l.approved_at, type: 'লোন গ্রহণ',
-        amount: Number(l.amount) || 0, direction: 'জমা',
-        details: l.loan_type || 'লোন', method: '-', reference: 'LOAN-' + (l.id ?? '-'),
-        status: 'অনুমোদিত', source: 'লোন'
-    }));
-    queries[2].forEach(w => add(w.member_id, {
+    queries[1].forEach(w => add(w.member_id, {
         approved: isApprovedRecord(w), date: w.approved_at, type: w.type || w.fund_type || 'উত্তোলন',
         amount: Number(w.amount) || 0, direction: 'উত্তোলন',
         details: w.note || '-', method: w.payment_method || '-',
         reference: w.voucher_no || w.transaction_id || '-',
         status: 'অনুমোদিত', source: 'উত্তোলন'
     }));
-    queries[3].forEach(lp => {
-        const relation = Array.isArray(lp.loan_applications) ? lp.loan_applications[0] : lp.loan_applications;
-        add(lp.member_id || relation?.member_id, {
-            approved: isSettledLoanPayment(lp), date: lp.payment_date, type: 'লোন কিস্তি পরিশোধ',
-            amount: Number(lp.total_amount || lp.emi_amount) || 0, direction: 'উত্তোলন',
-            details: 'কিস্তি #' + (lp.installment_no || '-'),
-            method: lp.payment_method || '-', reference: lp.voucher_no || lp.transaction_id || '-',
-            status: 'অনুমোদিত', source: 'লোন পরিশোধ'
-        });
-    });
-    queries[4].forEach(r => add(r.member_id, {
+    queries[2].forEach(r => add(r.member_id, {
         approved: isPostedReferralBonus(r),
         date: r.created_at, type: 'রেফারেল বোনাস',
         amount: Number(r.amount) || 0, direction: 'জমা',
         details: 'লেভেল L' + (r.level || 1), method: '-', reference: 'REF-' + (r.id ?? '-'),
         status: 'অনুমোদিত', source: 'রেফারেল'
     }));
-    queries[5].forEach(p => add(p.member_id, {
+    queries[3].forEach(p => add(p.member_id, {
         approved: isCompletedProfitRecord(p), date: p.distributed_at || p.created_at, type: 'লভ্যাংশ',
         amount: Number(p.total_received ?? p.amount) || 0, direction: 'জমা',
         details: [p.month, p.year].filter(Boolean).join(' ') || p.profit_type || 'লভ্যাংশ', method: '-', reference: 'PROFIT-' + (p.id ?? '-'),
         status: 'অনুমোদিত', source: 'লভ্যাংশ'
     }));
-    queries[6].forEach(t => add(t.member_id, {
+    queries[4].forEach(t => add(t.member_id, {
         approved: isApprovedRecord(t, t.approval_status ? 'approval_status' : 'status'),
         date: t.date || t.created_at, type: t.type === 'income' ? 'লেজার আয়' : 'লেজার ব্যয়',
         amount: Number(t.amount) || 0, direction: t.type === 'income' ? 'জমা' : 'উত্তোলন',
@@ -1074,8 +1052,6 @@ function renderMemberTransactionsPage(member, transactions) {
                     <div><strong>অনুমোদিত রেকর্ড</strong><br>${toBn(rows.length)} টি</div>
                     <div><strong>মোট জমা</strong><br>${money(cumulativeIn)} টাকা</div>
                     <div><strong>উত্তোলন</strong><br>${money(cumulativeOut)} টাকা</div>
-                    <div><strong>লোন গ্রহণ</strong><br>${money(rows.filter(t => t.type === 'লোন গ্রহণ').reduce((s, t) => s + Number(t.amount || 0), 0))} টাকা</div>
-                    <div><strong>লোন পরিশোধ</strong><br>${money(rows.filter(t => t.type === 'লোন কিস্তি পরিশোধ').reduce((s, t) => s + Number(t.amount || 0), 0))} টাকা</div>
                     <div><strong>রেফারেল বোনাস</strong><br>${money(rows.filter(t => t.type === 'রেফারেল বোনাস').reduce((s, t) => s + Number(t.amount || 0), 0))} টাকা</div>
                     <div><strong>প্রাপ্ত লভ্যাংশ</strong><br>${money(rows.filter(t => t.type === 'লভ্যাংশ').reduce((s, t) => s + Number(t.amount || 0), 0))} টাকা</div>
                 </div>
