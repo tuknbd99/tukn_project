@@ -510,6 +510,7 @@
         let supabaseClient = null;
         let currentUser = null;
         let loanData = null;
+        let chargePayments = [];
         let emiData = [];
         let selectedInstallments = [];
         let lastSlipData = null;
@@ -601,7 +602,8 @@
             currentUser = {
                 id: parsed.member_id || parsed.id,
                 name: parsed.full_name || parsed.name,
-                mobile: parsed.mobile
+                mobile: parsed.mobile,
+                user_uuid: parsed.user_uuid || parsed.uuid || null
             };
             const headerName = document.getElementById('headerUserName');
             if (headerName) headerName.textContent = `স্বাগতম, ${currentUser.name}`;
@@ -635,6 +637,18 @@
                 }
                 
                 loanData = loans[0];
+
+                const { data: chargeRows, error: chargeError } = await client
+                    .from('loan_charge_payments')
+                    .select('*')
+                    .eq('loan_id', loanData.id)
+                    .order('created_at', { ascending: false });
+                if (chargeError) {
+                    console.warn('Loan charge ledger unavailable; check migration/RLS:', chargeError);
+                    chargePayments = [];
+                } else {
+                    chargePayments = chargeRows || [];
+                }
                 
                 const emiCreated = loanData.emi_created === true;
                 
@@ -1002,6 +1016,57 @@
             renderLoanSpecificData();
         }
 
+        async function submitLoanChargePayment() {
+            const client = await initSupabase();
+            if (!client || !loanData) return showToast('সার্ভার সংযোগ সমস্যা!', 'error');
+
+            const chargeType = document.getElementById('loanChargeType')?.value;
+            const method = document.getElementById('loanChargeMethod')?.value;
+            const sender = document.getElementById('loanChargeSender')?.value.trim() || '';
+            const txid = document.getElementById('loanChargeTxid')?.value.trim() || '';
+            const note = document.getElementById('loanChargeNote')?.value.trim() || '';
+            if (!chargeType || !method) return showToast('চার্জ ও পেমেন্ট মাধ্যম নির্বাচন করুন।', 'error');
+            if (['bKash', 'Nagad', 'Rocket'].includes(method) && (!sender || !txid)) {
+                return showToast('মোবাইল নম্বর ও ট্রানজেকশন আইডি দিন।', 'error');
+            }
+            if (method === 'bank' && !sender) return showToast('ব্যাংক অ্যাকাউন্ট/প্রেরকের তথ্য দিন।', 'error');
+
+            const expectedAmount = chargeType === 'profit'
+                ? Number(loanData.profit_amount) || 0
+                : Number(loanData.service_charge) || 0;
+            if (expectedAmount <= 0) return showToast('এই চার্জের কোনো বকেয়া নেই।', 'warning');
+
+            const alreadyActive = chargePayments.some(p =>
+                p.charge_type === chargeType &&
+                ['pending_verification', 'approved', 'paid'].includes(p.status)
+            );
+            if (alreadyActive) return showToast('এই চার্জের জমা ইতিমধ্যে জমা হয়েছে বা যাচাইয়ের অপেক্ষায় আছে।', 'warning');
+
+            const authResult = await client.auth.getUser();
+            const authUserId = authResult?.data?.user?.id || currentUser.user_uuid || null;
+            const row = {
+                loan_id: loanData.id,
+                charge_type: chargeType,
+                amount: expectedAmount,
+                status: 'pending_verification',
+                payment_method: method,
+                transaction_id: txid || null,
+                sender_mobile: sender || null,
+                entered_by: currentUser.name || 'Member',
+                entered_by_user: authUserId,
+                payment_date: new Date().toISOString(),
+                source: 'later_collection',
+                note: note || null
+            };
+            const { error } = await client.from('loan_charge_payments').insert(row);
+            if (error) {
+                console.error('Loan charge submission error:', error);
+                return showToast(error.message || 'চার্জ জমার তথ্য পাঠানো যায়নি। RLS নীতি পরীক্ষা করুন।', 'error');
+            }
+            showToast('চার্জ জমার তথ্য পাঠানো হয়েছে। অনুমোদনের পর হিসাব আপডেট হবে।', 'success');
+            await loadLoanData();
+        }
+
         function showInitialPaymentPending() {
             const profitPaid = loanData.profit_paid === true;
             const serviceChargePaid = loanData.service_charge_paid === true;
@@ -1043,9 +1108,39 @@
                         <div class="mt-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
                             <p class="text-xs text-blue-700 text-center">
                                 <i class="fas fa-info-circle mr-1"></i>
-                                উভয় পরিশোধ হলে অটোমেটিক <strong>কিস্তি তৈরি</strong> হবে
+                                উভয় চার্জ অনুমোদিত হলে মূলধনের কিস্তি চালু হবে
                             </p>
                         </div>
+
+                        <div class="mt-4 bg-white rounded-xl border p-4 text-left">
+                            <h4 class="font-bold text-gray-800 mb-3">চার্জ জমা দিন</h4>
+                            <label class="block text-sm font-semibold mb-1">কোন চার্জ জমা দেবেন?</label>
+                            <select id="loanChargeType" class="w-full border rounded-lg p-2 mb-3">
+                                <option value="profit" ${profitPaid ? 'disabled' : ''}>লভ্যাংশ — ৳${formatAmount(loanData.profit_amount)}</option>
+                                <option value="service_charge" ${serviceChargePaid ? 'disabled' : ''}>সার্ভিস চার্জ — ৳${formatAmount(loanData.service_charge)}</option>
+                            </select>
+                            <label class="block text-sm font-semibold mb-1">পেমেন্ট মাধ্যম</label>
+                            <select id="loanChargeMethod" class="w-full border rounded-lg p-2 mb-3">
+                                <option value="">নির্বাচন করুন</option>
+                                <option value="bKash">বিকাশ</option><option value="Nagad">নগদ</option>
+                                <option value="Rocket">রকেট</option><option value="bank">ব্যাংক</option><option value="cash">ক্যাশ</option>
+                            </select>
+                            <label class="block text-sm font-semibold mb-1">যে নম্বর/অ্যাকাউন্ট থেকে পাঠিয়েছেন</label>
+                            <input id="loanChargeSender" class="w-full border rounded-lg p-2 mb-3" placeholder="মোবাইল বা অ্যাকাউন্ট নম্বর">
+                            <label class="block text-sm font-semibold mb-1">ট্রানজেকশন আইডি (ক্যাশ হলে প্রযোজ্য নয়)</label>
+                            <input id="loanChargeTxid" class="w-full border rounded-lg p-2 mb-3" placeholder="Transaction ID">
+                            <label class="block text-sm font-semibold mb-1">নোট (ঐচ্ছিক)</label>
+                            <input id="loanChargeNote" class="w-full border rounded-lg p-2 mb-3" placeholder="অতিরিক্ত তথ্য">
+                            <button type="button" onclick="submitLoanChargePayment()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg p-3">
+                                জমার তথ্য পাঠান
+                            </button>
+                            <p class="text-xs text-gray-500 mt-2">জমা পাঠানোর পর অ্যাডমিন যাচাই ও অনুমোদন করবেন। একই চার্জের একাধিক সক্রিয় আবেদন করা যাবে না।</p>
+                        </div>
+
+                        ${chargePayments.filter(p => p.status === 'pending_verification').map(p => `
+                            <div class="mt-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-sm">
+                                ${p.charge_type === 'profit' ? 'লভ্যাংশ' : 'সার্ভিস চার্জ'}: ৳${formatAmount(p.amount)} — যাচাইয়ের অপেক্ষায়
+                            </div>`).join('')}
                         
                         <div class="mt-3 text-center">
                             <p class="text-xs text-gray-600">
