@@ -15197,18 +15197,21 @@ async function confirmLoanApproval(loanId, originalAmount, profitRate, durationM
         
         const adminName = currentAdmin?.username || currentAdmin?.full_name || 'সুপার অ্যাডমিন';
         
-        // ✅ EMI ক্যালকুলেশন
-        const monthlyRate = (profitRate / 100) / 12;
-        let emiAmount;
-        if (monthlyRate > 0 && durationMonths > 0) {
-            emiAmount = (newAmount * monthlyRate * Math.pow(1 + monthlyRate, durationMonths)) /
-                        (Math.pow(1 + monthlyRate, durationMonths) - 1);
-        } else {
-            emiAmount = durationMonths > 0 ? newAmount / durationMonths : newAmount;
-        }
-        
-        const totalPayable = emiAmount * durationMonths;
-        const profitAmount = totalPayable - newAmount;
+        // নতুন লোন নীতি: মুনাফা ও সার্ভিস চার্জ এককালীন; EMI শুধু মূলধন।
+        // installment_count আবেদনের কিস্তির ধরন অনুযায়ী নির্ধারিত হবে।
+        const installmentType = loan.installment_type || 'monthly';
+        const installmentCount = Number(loan.installment_count) > 0
+            ? Number(loan.installment_count)
+            : (installmentType === 'weekly' ? Math.round(durationMonths * 4.33)
+                : installmentType === 'quarterly' ? Math.ceil(durationMonths / 3)
+                : installmentType === 'half_yearly' ? Math.ceil(durationMonths / 6)
+                : installmentType === 'yearly' ? Math.ceil(durationMonths / 12)
+                : Math.max(1, Number(durationMonths) || 1));
+        const safeProfitRate = Math.max(0, Number(profitRate) || 0);
+        const profitAmount = Math.round(newAmount * safeProfitRate) / 100;
+        const serviceCharge = Math.round(newAmount) / 100; // ১% সার্ভিস চার্জ
+        const emiAmount = Math.round((newAmount / installmentCount) * 100) / 100;
+        const totalPayable = Math.round((newAmount + profitAmount + serviceCharge) * 100) / 100;
         
         // ✅ Adjustment history
         const historyEntry = {
@@ -15229,8 +15232,18 @@ async function confirmLoanApproval(loanId, originalAmount, profitRate, durationM
             amount: newAmount,
             original_amount: loan.original_amount || originalAmount,
             total_amount: totalPayable,
-            emi_amount: Math.round(emiAmount * 100) / 100,
+            total_payable: totalPayable,
+            emi_amount: emiAmount,
+            installment_count: installmentCount,
+            profit_rate: safeProfitRate,
             profit_amount: Math.round(profitAmount * 100) / 100,
+            service_charge: Math.round(serviceCharge * 100) / 100,
+            profit_paid: false,
+            profit_paid_at: null,
+            service_charge_paid: false,
+            service_charge_paid_at: null,
+            emi_created: false,
+            remaining_balance: newAmount,
             approved_by: adminName,
             approved_at: getBangladeshTime(),
             adjustment_history: [...existingHistory, historyEntry],
@@ -15805,11 +15818,15 @@ if (loan.status === 'pending') {
         try {
             const { data: checkPayment, error: checkError } = await client
                 .from('loan_payments')
-                .select('id, loan_id, total_amount, emi_amount')
+                .select('id, loan_id, status, total_amount, emi_amount')
                 .eq('id', id)
                 .maybeSingle();
             if (checkError || !checkPayment) {
                 showToast('❌ পেমেন্ট খুঁজে পাওয়া যায়নি!', 'error');
+                return;
+            }
+            if (['approved', 'paid'].includes(String(checkPayment.status || '').toLowerCase())) {
+                showToast('এই কিস্তি ইতিমধ্যে অনুমোদিত হয়েছে।', 'warning');
                 return;
             }
             const { error: updateError } = await client
@@ -15817,18 +15834,8 @@ if (loan.status === 'pending') {
                 .update({ status: 'approved', approved_by: currentAdmin?.username || 'system', approved_at: getBangladeshTime() })
                 .eq('id', id);
             if (updateError) throw updateError;
-            if (checkPayment && checkPayment.loan_id) {
-                const totalAmount = checkPayment.total_amount || checkPayment.emi_amount || 0;
-                const { data: loan, error: loanError } = await client
-                    .from('loan_applications')
-                    .select('remaining_balance')
-                    .eq('id', checkPayment.loan_id)
-                    .single();
-                if (!loanError && loan) {
-                    const newRemaining = Math.max(0, (loan.remaining_balance || 0) - totalAmount);
-                    await client.from('loan_applications').update({ remaining_balance: newRemaining }).eq('id', checkPayment.loan_id);
-                }
-            }
+            // remaining_balance DB trigger দ্বারা emi_amount (শুধু মূলধন) অনুযায়ী আপডেট হবে।
+            // এখানে total_amount দিয়ে দ্বিতীয়বার বিয়োগ করা যাবে না।
             showToast('✅ লোন পেমেন্ট অনুমোদিত হয়েছে!', 'success');
             loadPendingLoanPayments();
             loadAllLoans();
