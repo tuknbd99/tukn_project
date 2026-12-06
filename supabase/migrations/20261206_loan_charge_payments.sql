@@ -1,4 +1,9 @@
 -- TUKNBD loan upfront charge collection ledger
+-- Distinguish new accounting from historical loans. Existing rows remain legacy.
+ALTER TABLE public.loan_applications
+    ADD COLUMN IF NOT EXISTS accounting_policy TEXT NOT NULL DEFAULT 'legacy'
+    CHECK (accounting_policy IN ('legacy', 'upfront_principal_only'));
+
 -- Apply only after reviewing this migration in Supabase SQL Editor.
 -- RLS is enabled intentionally; add policies yourself before enabling app access.
 -- This table is separate from loan_payments because (loan_id, installment_no) is UNIQUE.
@@ -59,3 +64,218 @@ COMMENT ON COLUMN public.loan_charge_payments.source IS
 -- according to TUKNBD member/admin dual-approval rules before using this table.
 -- Do not mark loan_applications.profit_paid/service_charge_paid true until
 -- the corresponding charge row is approved/paid and its amount is verified.
+
+-- New-policy calculation: installments reduce principal only; upfront charges are
+-- accounted for separately. Legacy loans retain their existing calculation.
+CREATE OR REPLACE FUNCTION public.calculate_loan_emi(p_loan_id bigint)
+RETURNS TABLE(
+    loan_id bigint,
+    loan_amount numeric,
+    remaining_balance numeric,
+    monthly_emi numeric,
+    profit_rate numeric,
+    total_profit numeric,
+    total_payment numeric,
+    tenure_months integer
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+    v_loan public.loan_applications%ROWTYPE;
+    v_paid_amount numeric := 0;
+    v_remaining numeric := 0;
+    v_count integer := 0;
+    v_monthly_rate numeric := 0;
+    v_monthly_emi numeric := 0;
+    v_total_profit numeric := 0;
+    v_total_payment numeric := 0;
+BEGIN
+    SELECT * INTO v_loan
+    FROM public.loan_applications l
+    WHERE l.id = p_loan_id
+      AND l.status IN ('approved', 'active', 'completed');
+
+    IF NOT FOUND OR COALESCE(v_loan.amount, 0) <= 0 THEN
+        RETURN;
+    END IF;
+
+    IF v_loan.accounting_policy = 'upfront_principal_only' THEN
+        SELECT COALESCE(SUM(lp.emi_amount), 0)
+        INTO v_paid_amount
+        FROM public.loan_payments lp
+        WHERE lp.loan_id = p_loan_id
+          AND lp.status IN ('approved', 'paid');
+
+        v_remaining := GREATEST(COALESCE(v_loan.amount, 0) - v_paid_amount, 0);
+        v_count := GREATEST(COALESCE(v_loan.installment_count, v_loan.duration_months, 1), 1);
+        v_monthly_emi := CASE WHEN v_count > 0 THEN v_remaining / v_count ELSE 0 END;
+        v_total_profit := COALESCE(v_loan.profit_amount, 0);
+        v_total_payment := COALESCE(v_loan.amount, 0)
+                         + COALESCE(v_loan.profit_amount, 0)
+                         + COALESCE(v_loan.service_charge, 0);
+    ELSE
+        SELECT COALESCE(SUM(lp.total_amount), 0)
+        INTO v_paid_amount
+        FROM public.loan_payments lp
+        WHERE lp.loan_id = p_loan_id
+          AND lp.status = 'approved';
+
+        v_remaining := GREATEST(COALESCE(v_loan.amount, 0) - v_paid_amount, 0);
+        v_monthly_rate := (COALESCE(v_loan.profit_rate, 12) / 100) / 12;
+        v_count := GREATEST(COALESCE(v_loan.duration_months, 12), 1);
+
+        IF v_remaining > 0 AND v_monthly_rate > 0 THEN
+            v_monthly_emi := (v_remaining * v_monthly_rate * POWER(1 + v_monthly_rate, v_count))
+                / NULLIF(POWER(1 + v_monthly_rate, v_count) - 1, 0);
+        ELSIF v_remaining > 0 THEN
+            v_monthly_emi := v_remaining / v_count;
+        END IF;
+
+        v_total_payment := v_monthly_emi * v_count;
+        v_total_profit := GREATEST(v_total_payment - v_remaining, 0);
+    END IF;
+
+    RETURN QUERY SELECT
+        p_loan_id::bigint,
+        COALESCE(v_loan.amount, 0)::numeric,
+        GREATEST(v_remaining, 0)::numeric,
+        GREATEST(v_monthly_emi, 0)::numeric,
+        COALESCE(v_loan.profit_rate, 0)::numeric,
+        GREATEST(v_total_profit, 0)::numeric,
+        GREATEST(v_total_payment, 0)::numeric,
+        COALESCE(v_loan.duration_months, 0)::integer;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_active_loans(p_member_id text DEFAULT NULL::text)
+RETURNS TABLE(
+    loan_id bigint,
+    member_id text,
+    member_name text,
+    loan_type text,
+    amount numeric,
+    paid_amount numeric,
+    due_amount numeric,
+    status text,
+    paid_installments bigint,
+    total_installments integer
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+    RETURN QUERY
+    SELECT
+        l.id::bigint,
+        l.member_id,
+        l.member_name,
+        COALESCE(l.loan_type, 'সাধারণ'),
+        COALESCE(l.amount, 0)::numeric,
+        CASE
+            WHEN l.accounting_policy = 'upfront_principal_only'
+                THEN COALESCE(pp.principal_paid, 0) + COALESCE(cp.charge_paid, 0)
+            ELSE COALESCE(pp.legacy_paid, 0)
+        END::numeric,
+        CASE
+            WHEN l.accounting_policy = 'upfront_principal_only'
+                THEN GREATEST(
+                    COALESCE(l.amount, 0) + COALESCE(l.profit_amount, 0) + COALESCE(l.service_charge, 0)
+                    - COALESCE(pp.principal_paid, 0) - COALESCE(cp.charge_paid, 0), 0
+                )
+            ELSE GREATEST(COALESCE(l.amount, 0) - COALESCE(pp.legacy_paid, 0), 0)
+        END::numeric,
+        l.status,
+        COALESCE(pp.installment_count, 0)::bigint,
+        COALESCE(l.installment_count, l.duration_months, 12)::integer
+    FROM public.loan_applications l
+    LEFT JOIN LATERAL (
+        SELECT
+            COALESCE(SUM(CASE WHEN l.accounting_policy = 'upfront_principal_only'
+                THEN lp.emi_amount ELSE lp.total_amount END), 0) AS legacy_paid,
+            COALESCE(SUM(lp.emi_amount), 0) AS principal_paid,
+            COUNT(*) FILTER (WHERE lp.status IN ('approved', 'paid')) AS installment_count
+        FROM public.loan_payments lp
+        WHERE lp.loan_id = l.id
+          AND lp.status IN ('approved', 'paid')
+    ) pp ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(lcp.amount), 0) AS charge_paid
+        FROM public.loan_charge_payments lcp
+        WHERE lcp.loan_id = l.id
+          AND lcp.status IN ('approved', 'paid')
+    ) cp ON TRUE
+    WHERE l.status IN ('approved', 'active', 'pending')
+      AND (p_member_id IS NULL OR l.member_id = p_member_id)
+    ORDER BY l.submitted_at DESC;
+END;
+$function$;
+
+-- Aggregate payments per loan before summing, avoiding multiplication of the
+-- loan principal by the number of installment rows.
+CREATE OR REPLACE FUNCTION public.get_member_loan_summary(p_member_id text)
+RETURNS TABLE(
+    total_loan numeric,
+    total_paid numeric,
+    total_due numeric,
+    active_loans bigint,
+    last_payment date
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+    RETURN QUERY
+    WITH per_loan AS (
+        SELECT
+            l.id,
+            l.amount,
+            l.status,
+            l.accounting_policy,
+            l.profit_amount,
+            l.service_charge,
+            COALESCE(SUM(CASE
+                WHEN l.accounting_policy = 'upfront_principal_only' THEN lp.emi_amount
+                ELSE lp.total_amount
+            END), 0) AS installment_paid,
+            COALESCE(SUM(lcp.amount), 0) AS charge_paid,
+            MAX(lp.payment_date)::date AS last_installment_date,
+            MAX(lcp.payment_date)::date AS last_charge_date
+        FROM public.loan_applications l
+        LEFT JOIN public.loan_payments lp
+            ON lp.loan_id = l.id AND lp.status IN ('approved', 'paid')
+        LEFT JOIN public.loan_charge_payments lcp
+            ON lcp.loan_id = l.id AND lcp.status IN ('approved', 'paid')
+        WHERE l.member_id = p_member_id
+          AND l.status IN ('approved', 'active', 'completed', 'pending')
+        GROUP BY l.id
+    ),
+    summarized AS (
+        SELECT
+            COALESCE(SUM(amount), 0) AS principal_total,
+            COALESCE(SUM(installment_paid + CASE
+                WHEN accounting_policy = 'upfront_principal_only' THEN charge_paid
+                ELSE 0
+            END), 0) AS paid_total,
+            COALESCE(SUM(CASE
+                WHEN accounting_policy = 'upfront_principal_only'
+                    THEN GREATEST(amount + COALESCE(profit_amount, 0) + COALESCE(service_charge, 0)
+                        - installment_paid - charge_paid, 0)
+                ELSE GREATEST(amount - installment_paid, 0)
+            END), 0) AS due_total,
+            COUNT(*) FILTER (WHERE status IN ('approved', 'active')) AS active_count,
+            MAX(GREATEST(last_installment_date, last_charge_date)) AS last_paid
+        FROM per_loan
+    )
+    SELECT
+        principal_total::numeric,
+        paid_total::numeric,
+        due_total::numeric,
+        active_count::bigint,
+        last_paid::date
+    FROM summarized;
+END;
+$function$;
