@@ -229,53 +229,55 @@ SET search_path = public, pg_temp
 AS $function$
 BEGIN
     RETURN QUERY
-    WITH per_loan AS (
-        SELECT
-            l.id,
-            l.amount,
-            l.status,
-            l.accounting_policy,
-            l.profit_amount,
-            l.service_charge,
-            COALESCE(SUM(CASE
-                WHEN l.accounting_policy = 'upfront_principal_only' THEN lp.emi_amount
-                ELSE lp.total_amount
-            END), 0) AS installment_paid,
-            COALESCE(SUM(lcp.amount), 0) AS charge_paid,
-            MAX(lp.payment_date)::date AS last_installment_date,
-            MAX(lcp.payment_date)::date AS last_charge_date
+    WITH target_loans AS (
+        SELECT l.id, l.amount, l.status, l.accounting_policy,
+               l.profit_amount, l.service_charge
         FROM public.loan_applications l
-        LEFT JOIN public.loan_payments lp
-            ON lp.loan_id = l.id AND lp.status IN ('approved', 'paid')
-        LEFT JOIN public.loan_charge_payments lcp
-            ON lcp.loan_id = l.id AND lcp.status IN ('approved', 'paid')
         WHERE l.member_id = p_member_id
           AND l.status IN ('approved', 'active', 'completed', 'pending')
-        GROUP BY l.id
     ),
-    summarized AS (
+    installment_totals AS (
+        SELECT lp.loan_id,
+               SUM(CASE WHEN tl.accounting_policy = 'upfront_principal_only'
+                        THEN lp.emi_amount ELSE lp.total_amount END) AS paid,
+               MAX(lp.payment_date)::date AS last_payment
+        FROM public.loan_payments lp
+        JOIN target_loans tl ON tl.id = lp.loan_id
+        WHERE lp.status IN ('approved', 'paid')
+        GROUP BY lp.loan_id
+    ),
+    charge_totals AS (
+        SELECT lcp.loan_id,
+               SUM(lcp.amount) AS paid,
+               MAX(lcp.payment_date)::date AS last_payment
+        FROM public.loan_charge_payments lcp
+        JOIN target_loans tl ON tl.id = lcp.loan_id
+        WHERE lcp.status IN ('approved', 'paid')
+        GROUP BY lcp.loan_id
+    ),
+    per_loan AS (
         SELECT
-            COALESCE(SUM(amount), 0) AS principal_total,
-            COALESCE(SUM(installment_paid + CASE
-                WHEN accounting_policy = 'upfront_principal_only' THEN charge_paid
-                ELSE 0
-            END), 0) AS paid_total,
-            COALESCE(SUM(CASE
-                WHEN accounting_policy = 'upfront_principal_only'
-                    THEN GREATEST(amount + COALESCE(profit_amount, 0) + COALESCE(service_charge, 0)
-                        - installment_paid - charge_paid, 0)
-                ELSE GREATEST(amount - installment_paid, 0)
-            END), 0) AS due_total,
-            COUNT(*) FILTER (WHERE status IN ('approved', 'active')) AS active_count,
-            MAX(GREATEST(last_installment_date, last_charge_date)) AS last_paid
-        FROM per_loan
+            tl.*,
+            COALESCE(it.paid, 0) AS installment_paid,
+            CASE WHEN tl.accounting_policy = 'upfront_principal_only'
+                 THEN COALESCE(ct.paid, 0) ELSE 0 END AS charge_paid,
+            it.last_payment AS installment_last_payment,
+            ct.last_payment AS charge_last_payment
+        FROM target_loans tl
+        LEFT JOIN installment_totals it ON it.loan_id = tl.id
+        LEFT JOIN charge_totals ct ON ct.loan_id = tl.id
     )
     SELECT
-        principal_total::numeric,
-        paid_total::numeric,
-        due_total::numeric,
-        active_count::bigint,
-        last_paid::date
-    FROM summarized;
+        COALESCE(SUM(amount), 0)::numeric,
+        COALESCE(SUM(installment_paid + charge_paid), 0)::numeric,
+        COALESCE(SUM(CASE
+            WHEN accounting_policy = 'upfront_principal_only'
+                THEN GREATEST(amount + COALESCE(profit_amount, 0) + COALESCE(service_charge, 0)
+                    - installment_paid - charge_paid, 0)
+            ELSE GREATEST(amount - installment_paid, 0)
+        END), 0)::numeric,
+        COUNT(*) FILTER (WHERE status IN ('approved', 'active'))::bigint,
+        MAX(GREATEST(installment_last_payment, charge_last_payment))::date
+    FROM per_loan;
 END;
 $function$;
