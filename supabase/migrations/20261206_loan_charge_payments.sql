@@ -110,7 +110,9 @@ BEGIN
 
         v_remaining := GREATEST(COALESCE(v_loan.amount, 0) - v_paid_amount, 0);
         v_count := GREATEST(COALESCE(v_loan.installment_count, v_loan.duration_months, 1), 1);
-        v_monthly_emi := CASE WHEN v_count > 0 THEN v_remaining / v_count ELSE 0 END;
+        -- Keep the approved fixed installment amount; the outstanding balance
+        -- is principal-only and must not be divided by the remaining count.
+        v_monthly_emi := COALESCE(v_loan.emi_amount, COALESCE(v_loan.amount, 0) / v_count);
         v_total_profit := COALESCE(v_loan.profit_amount, 0);
         v_total_payment := COALESCE(v_loan.amount, 0)
                          + COALESCE(v_loan.profit_amount, 0)
@@ -476,3 +478,20 @@ BEGIN
       AND service_charge_paid = TRUE;
 END;
 $function$;
+
+REVOKE ALL ON FUNCTION public.approve_loan_charge_payment(bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.approve_loan_charge_payment(bigint, text) TO authenticated;
+
+GRANT SELECT, INSERT, UPDATE ON public.loan_charge_payments TO authenticated;
+GRANT USAGE, SELECT ON SEQUENCE public.loan_charge_payments_id_seq TO authenticated;
+
+-- RLS POLICY CHECKLIST (create these policies yourself in Supabase):
+-- 1) Member SELECT: loan_charge_payments.loan_id -> loan_applications.id
+--    and loan_applications.user_id = auth.uid().
+-- 2) Member INSERT: same ownership check, status='pending_verification',
+--    amount equals the corresponding loan profit_amount/service_charge,
+--    and entered_by_user = auth.uid().
+-- 3) Admin SELECT: active admins may read all rows.
+-- 4) Admin UPDATE: active admins may reject pending rows; approval must use
+--    approve_loan_charge_payment() so charge flags and approval audit update atomically.
+-- Keep RLS enabled. Do not grant members direct permission to set status='approved'.
