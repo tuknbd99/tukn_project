@@ -281,3 +281,97 @@ BEGIN
     FROM per_loan;
 END;
 $function$;
+
+-- Collection report: keep historical loan behavior, while counting principal-only
+-- installment payments plus separately approved upfront charges for new-policy loans.
+CREATE OR REPLACE FUNCTION public.get_loan_collection_report(
+    p_start_date date DEFAULT NULL::date,
+    p_end_date date DEFAULT NULL::date
+)
+RETURNS TABLE(
+    member_id text,
+    member_name text,
+    total_loan numeric,
+    total_paid numeric,
+    total_due numeric,
+    payment_count bigint,
+    last_payment_date timestamp with time zone
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+    RETURN QUERY
+    WITH target_loans AS (
+        SELECT l.id, l.member_id, l.member_name, l.amount, l.status,
+               l.accounting_policy, l.profit_amount, l.service_charge
+        FROM public.loan_applications l
+        WHERE l.status IN ('approved', 'active')
+          AND (p_start_date IS NULL OR l.approved_at::date >= p_start_date)
+          AND (p_end_date IS NULL OR l.approved_at::date <= p_end_date)
+    ),
+    installment_totals AS (
+        SELECT
+            lp.loan_id,
+            SUM(CASE WHEN tl.accounting_policy = 'upfront_principal_only'
+                     THEN lp.emi_amount ELSE lp.total_amount END) AS paid,
+            COUNT(*)::bigint AS payment_count,
+            MAX(lp.payment_date) AS last_payment_date
+        FROM public.loan_payments lp
+        JOIN target_loans tl ON tl.id = lp.loan_id
+        WHERE lp.status IN ('approved', 'paid')
+          AND (p_start_date IS NULL OR lp.payment_date::date >= p_start_date)
+          AND (p_end_date IS NULL OR lp.payment_date::date <= p_end_date)
+        GROUP BY lp.loan_id
+    ),
+    charge_totals AS (
+        SELECT
+            lcp.loan_id,
+            SUM(lcp.amount) AS paid,
+            COUNT(*)::bigint AS payment_count,
+            MAX(lcp.payment_date) AS last_payment_date
+        FROM public.loan_charge_payments lcp
+        JOIN target_loans tl ON tl.id = lcp.loan_id
+        WHERE lcp.status IN ('approved', 'paid')
+          AND (p_start_date IS NULL OR lcp.payment_date::date >= p_start_date)
+          AND (p_end_date IS NULL OR lcp.payment_date::date <= p_end_date)
+        GROUP BY lcp.loan_id
+    ),
+    per_loan AS (
+        SELECT
+            tl.*,
+            COALESCE(it.paid, 0) AS installment_paid,
+            CASE WHEN tl.accounting_policy = 'upfront_principal_only'
+                 THEN COALESCE(ct.paid, 0) ELSE 0 END AS charge_paid,
+            COALESCE(it.payment_count, 0) + CASE
+                WHEN tl.accounting_policy = 'upfront_principal_only'
+                    THEN COALESCE(ct.payment_count, 0) ELSE 0 END AS payment_count,
+            GREATEST(it.last_payment_date, ct.last_payment_date) AS last_payment_date
+        FROM target_loans tl
+        LEFT JOIN installment_totals it ON it.loan_id = tl.id
+        LEFT JOIN charge_totals ct ON ct.loan_id = tl.id
+    )
+    SELECT
+        pl.member_id,
+        pl.member_name,
+        SUM(COALESCE(pl.amount, 0))::numeric,
+        SUM(pl.installment_paid + pl.charge_paid)::numeric,
+        SUM(CASE
+            WHEN pl.accounting_policy = 'upfront_principal_only'
+                THEN GREATEST(pl.amount + COALESCE(pl.profit_amount, 0)
+                    + COALESCE(pl.service_charge, 0) - pl.installment_paid - pl.charge_paid, 0)
+            ELSE GREATEST(pl.amount - pl.installment_paid, 0)
+        END)::numeric,
+        SUM(pl.payment_count)::bigint,
+        MAX(pl.last_payment_date)
+    FROM per_loan pl
+    GROUP BY pl.member_id, pl.member_name
+    ORDER BY SUM(CASE
+        WHEN pl.accounting_policy = 'upfront_principal_only'
+            THEN GREATEST(pl.amount + COALESCE(pl.profit_amount, 0)
+                + COALESCE(pl.service_charge, 0) - pl.installment_paid - pl.charge_paid, 0)
+        ELSE GREATEST(pl.amount - pl.installment_paid, 0)
+    END) DESC;
+END;
+$function$;
