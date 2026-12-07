@@ -479,7 +479,7 @@ export async function approveLoanPayment(paymentId) {
     try {
         const { data: checkPayment, error: checkError } = await client
             .from('loan_payments')
-            .select('id, loan_id, total_amount, emi_amount')
+            .select('id, loan_id')
             .eq('id', id)
             .maybeSingle();
         if (checkError || !checkPayment) {
@@ -491,18 +491,8 @@ export async function approveLoanPayment(paymentId) {
             .update({ status: 'approved', approved_by: getCurrentAdmin()?.username || 'system', approved_at: new Date().toISOString() })
             .eq('id', id);
         if (updateError) throw updateError;
-        if (checkPayment && checkPayment.loan_id) {
-            const totalAmount = checkPayment.total_amount || checkPayment.emi_amount || 0;
-            const { data: loan, error: loanError } = await client
-                .from('loan_applications')
-                .select('remaining_balance')
-                .eq('id', checkPayment.loan_id)
-                .single();
-            if (!loanError && loan) {
-                const newRemaining = Math.max(0, (loan.remaining_balance || 0) - totalAmount);
-                await client.from('loan_applications').update({ remaining_balance: newRemaining }).eq('id', checkPayment.loan_id);
-            }
-        }
+        // remaining_balance is recalculated by the database trigger after the status update.
+        // Do not subtract total_amount again here: it double-counts the approved payment.
         addNotification(`✅ লোন পেমেন্ট অনুমোদিত: #${paymentId}`, 'success');
         showToast('✅ লোন পেমেন্ট অনুমোদিত হয়েছে!', 'success');
         loadPendingLoanPayments();
