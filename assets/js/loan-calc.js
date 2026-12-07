@@ -22,14 +22,8 @@
         // ১. লভ্যাংশের হার (মেয়াদ অনুযায়ী)
         // ------------------------------------------------------------
         getProfitRate(durationMonths, loanType = null) {
-            const months = Number(durationMonths) || 12;
-
-            // ভবিষ্যতে লোন-টাইপ ভিত্তিক হার দরকার হলে এখানে যোগ করুন
-            // if (loanType === 'শিক্ষা লোন' && months <= 6) return 8;
-
-            if (months <= 6) return 10;
-            if (months <= 12) return 12;
-            return 15;
+            // প্রতিষ্ঠানের অনুমোদিত স্থায়ী নীতি: সব লোনে ১২% মুনাফা।
+            return 12;
         },
 
         // ------------------------------------------------------------
@@ -45,6 +39,16 @@
                 case 'yearly':      return Math.ceil(months / 12);
                 default:            return months;
             }
+        },
+
+        // প্রতিটি কিস্তি পয়সা পর্যন্ত সমন্বয়; শেষ কিস্তিতে অবশিষ্ট মূলধন।
+        getInstallmentAmount(principal, installmentCount, installmentNo) {
+            const amount = Math.max(0, Number(principal) || 0);
+            const count = Math.max(1, Math.floor(Number(installmentCount) || 1));
+            const no = Math.min(count, Math.max(1, Math.floor(Number(installmentNo) || 1)));
+            const regular = Math.round((amount / count) * 100) / 100;
+            if (no < count) return regular;
+            return Math.round((amount - regular * (count - 1)) * 100) / 100;
         },
 
         // ------------------------------------------------------------
@@ -82,17 +86,25 @@
         // ৪. কিস্তির dueDate — কিস্তির ধরন অনুযায়ী
         // ------------------------------------------------------------
         getDueDate(startDate, installmentNo, type = 'monthly') {
-            const d = new Date(startDate);
-            const n = Number(installmentNo) || 1;
+            const base = new Date(startDate);
+            const n = Math.max(1, Number(installmentNo) || 1);
+            const d = new Date(base);
 
-            switch (type) {
-                case 'weekly':      d.setDate(d.getDate() + n * 7); break;
-                case 'monthly':     d.setMonth(d.getMonth() + n); break;
-                case 'quarterly':   d.setMonth(d.getMonth() + n * 3); break;
-                case 'half_yearly': d.setMonth(d.getMonth() + n * 6); break;
-                case 'yearly':      d.setFullYear(d.getFullYear() + n); break;
-                default:            d.setMonth(d.getMonth() + n);
+            if (type === 'weekly') {
+                d.setDate(base.getDate() + n * 7);
+            } else {
+                const monthsToAdd = ({
+                    monthly: 1,
+                    quarterly: 3,
+                    half_yearly: 6,
+                    yearly: 12
+                })[type] || 1;
+                const targetMonth = base.getMonth() + n * monthsToAdd;
+                const firstOfTarget = new Date(base.getFullYear(), targetMonth, 1);
+                const lastDay = new Date(firstOfTarget.getFullYear(), firstOfTarget.getMonth() + 1, 0).getDate();
+                d.setFullYear(firstOfTarget.getFullYear(), firstOfTarget.getMonth(), Math.min(base.getDate(), lastDay));
             }
+
             d.setHours(0, 0, 0, 0);
             return d;
         },
@@ -140,6 +152,7 @@
             const schedule = [];
             for (let i = 1; i <= details.installmentCount; i++) {
                 const dueDate = this.getDueDate(startDate, i, installmentType);
+                const installmentAmount = this.getInstallmentAmount(details.principal, details.installmentCount, i);
                 const payment = paymentMap[i] || null;
 
                 let status = 'pending';
@@ -158,7 +171,7 @@
 
                 if (!isPaid && !isWaived && !isLocked && status !== 'pending_verification') {
                     lateFee = this.calculateLateFee(
-                        details.emi,
+                        installmentAmount,
                         lateFeePercent,
                         dueDate,
                         graceDays,
@@ -169,9 +182,9 @@
                 schedule.push({
                     installmentNo: i,
                     dueDate,
-                    emiAmount: details.emi,
+                    emiAmount: installmentAmount,
                     lateFee,
-                    totalAmount: Math.round((details.emi + lateFee) * 100) / 100,
+                    totalAmount: Math.round((installmentAmount + lateFee) * 100) / 100,
                     status,
                     isPaid,
                     isWaived,
