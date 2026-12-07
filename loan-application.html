@@ -1958,6 +1958,7 @@
                 const installmentCount = Number(loan.installment_count) || Number(loan.duration_months) || 12;
                 const installmentType = loan.installment_type || 'monthly';
                 const emiAmount = Number(loan.emi_amount) || 0;
+                const isPrincipalOnlySchedule = Math.abs((emiAmount * installmentCount) - principalAmount) <= 0.05;
                 const lateFeePercent = loan.late_fee_percent || 2;
                 const gracePeriod = loan.grace_period_days || 5;
                 const startDate = loan.approved_at ? new Date(loan.approved_at) : new Date();
@@ -1984,6 +1985,9 @@
 
                 for (let i = 1; i <= installmentCount; i++) {
                     const dueDate = LoanCalc.getDueDate(startDate, i, installmentType);
+                    const installmentEmiAmount = isPrincipalOnlySchedule
+                        ? LoanCalc.getInstallmentAmount(principalAmount, installmentCount, i)
+                        : emiAmount;
                     const payment = paymentMap[i];
                     let status = 'pending', paymentDate = null, lateFee = 0, waivedAmount = 0;
                     let isPaid = false, isPendingVerification = false;
@@ -1998,15 +2002,15 @@
                     }
 
                     if (!isPaid && !isPendingVerification) {
-                        lateFee = LoanCalc.calculateLateFee(emiAmount, lateFeePercent, dueDate, gracePeriod, waivedAmount);
-                        totalPendingEmi += emiAmount;
+                        lateFee = LoanCalc.calculateLateFee(installmentEmiAmount, lateFeePercent, dueDate, gracePeriod, waivedAmount);
+                        totalPendingEmi += installmentEmiAmount;
                         totalPendingLateFee += lateFee;
                         totalPendingWaiver += waivedAmount;
                         pendingEmis.push({
                             installmentNo: i, dueDate,
                             dueDateDisplay: formatBnDate(dueDate),
-                            emiAmount, lateFee, waivedAmount,
-                            totalAmount: emiAmount + lateFee,
+                            emiAmount: installmentEmiAmount, lateFee, waivedAmount,
+                            totalAmount: installmentEmiAmount + lateFee,
                             status,
                             statusText: lateFee > 0 ? `⚠️ বিলম্বিত` : '⏳ pending',
                             statusClass: lateFee > 0 ? 'overdue' : 'pending',
@@ -2015,7 +2019,7 @@
                         if (lateFee > 0) overdueCount++; else pendingCount++;
                     }
 
-                    totalScheduled += emiAmount;
+                    totalScheduled += installmentEmiAmount;
                     if (!isPaid) totalLateFeeAll += lateFee;
 
                     fullSchedule.push({
@@ -2023,8 +2027,8 @@
                         dueDateDisplay: formatBnDate(dueDate),
                         paymentDate,
                         paymentDateDisplay: paymentDate ? formatBnDate(paymentDate) : '—',
-                        emiAmount, lateFee, waivedAmount,
-                        totalAmount: emiAmount + lateFee,
+                        emiAmount: installmentEmiAmount, lateFee, waivedAmount,
+                        totalAmount: installmentEmiAmount + lateFee,
                         status: isPaid ? 'paid' : (isPendingVerification ? 'pending_verification' : (lateFee > 0 ? 'overdue' : 'pending')),
                         statusText: isPaid ? '✅ পরিশোধিত' : (isPendingVerification ? '🔵 যাচাইাধীন' : (lateFee > 0 ? '⚠️ বিলম্বিত' : '⏳ বকেয়া')),
                         isPaid, isPendingVerification
@@ -2237,6 +2241,7 @@
                 for (const emi of selected) {
                     const updateData = {
                         status: 'pending_verification',
+                        due_date: emi.dueDate.toISOString().split('T')[0],
                         payment_date: getDatabaseTime(),
                         emi_amount: Number(emi.emiAmount),
                         late_fee: Number(emi.lateFee) || 0,
