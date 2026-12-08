@@ -21,14 +21,14 @@
         @media print {
             body { background: white; padding: 0; margin: 0; }
             .no-print { display: none !important; }
-            .slip-container { max-width: 6in !important; width: 6in !important; height: 4in !important; margin: 0 auto !important; box-shadow: none !important; border-radius: 0 !important; overflow: hidden !important; page-break-after: avoid !important; }
-            .receipt-border { border: 1px solid #ddd !important; margin: 4px !important; border-radius: 8px !important; padding: 0 !important; height: calc(4in - 8px) !important; overflow: hidden !important; }
+            .slip-container { max-width: 7.5in !important; width: 100% !important; height: auto !important; margin: 0 auto !important; box-shadow: none !important; border-radius: 0 !important; overflow: visible !important; page-break-after: auto !important; }
+            .receipt-border { border: 1px solid #ddd !important; margin: 4px !important; border-radius: 8px !important; padding: 0 !important; height: auto !important; overflow: visible !important; }
             .slip-header { padding: 6px 10px !important; }
             .slip-header img { width: 32px !important; height: 32px !important; margin-bottom: 4px !important; }
             .slip-header h2 { font-size: 11px !important; margin-bottom: 2px !important; }
             .slip-header p { font-size: 8px !important; }
             .slip-id-bar { padding: 4px 10px !important; font-size: 8px !important; gap: 4px !important; }
-            .slip-body { padding: 6px 10px !important; font-size: 10px !important; overflow: hidden !important; max-height: calc(4in - 120px) !important; }
+            .slip-body { padding: 6px 10px !important; font-size: 10px !important; overflow: visible !important; max-height: none !important; }
             .slip-body .info-row { padding: 2px 0 !important; font-size: 9px !important; border-bottom: 1px dashed #e5e7eb !important; }
             .qr-section { padding: 4px !important; margin: 2px 0 !important; }
             .qr-section #qrcode img { width: 50px !important; height: 50px !important; }
@@ -36,7 +36,8 @@
             .signature-line span { font-size: 7px !important; padding-top: 10px !important; }
             .auto-note { font-size: 7px !important; }
             .action-buttons { display: none !important; }
-            .premium-slip { max-width: 100% !important; border: none !important; }
+            .premium-slip { max-width: 100% !important; border: none !important; break-inside: avoid; }
+            .receipt-border, .slip-body, .info-section { break-inside: auto !important; }
         }
         
         .slip-container { max-width: 550px; margin: 0 auto; background: white; border-radius: 24px; box-shadow: 0 20px 40px rgba(0,0,0,0.15); overflow: hidden; position: relative; }
@@ -1119,9 +1120,11 @@ async function generateSlip() {
 
 function showSuccessMessage(slipNumber) {
     const box = document.getElementById('successMessageBox');
-    document.getElementById('successOrderId').innerHTML = slipNumber;
+    document.getElementById('successOrderId').textContent = slipNumber;
     box.classList.remove('hidden');
-    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // Keep the generated full receipt in view after submission, rather than
+    // scrolling the user away to the compact success notice.
+    document.getElementById('slipContainer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function closeSuccessMessage() {
@@ -1302,27 +1305,74 @@ async function savePaymentToSupabase(months, amount, method, details, slipNo, ve
 }
 
 
-function downloadPDF() {
-    const element = document.getElementById('slipContainer');
-    html2pdf().set({ 
-        margin: 0.2, 
+function getCompleteSlipText() {
+    const receipt = document.querySelector('#slipBody .premium-slip');
+    if (!receipt) throw new Error('স্লিপ তৈরি হয়নি। আগে জমা সাবমিট করুন।');
+    return 'TUKNBD — সঞ্চয় পেমেন্ট স্লিপ / ভাউচার\n' +
+        receipt.innerText.replace(/[ \\t]+\\n/g, '\\n').trim() +
+        '\\nভেরিফিকেশন কোড: ' + (document.getElementById('verificationCode')?.innerText || '---') +
+        '\\nস্লিপ নং: ' + (document.getElementById('slipNumber')?.innerText || '---');
+}
+
+async function downloadPDF() {
+    const element = document.querySelector('#slipBody .premium-slip');
+    if (!element) { showToast('আগে স্লিপ তৈরি করুন', 'error'); return; }
+    await html2pdf().set({
+        margin: [8, 8, 8, 8],
         filename: `TUKNBD_Savings_Slip_${Date.now()}.pdf`,
-        html2canvas: { scale: 2, useCORS: true }
+        image: { type: 'jpeg', quality: 0.98 },
+        html2canvas: { scale: 2, useCORS: true, scrollY: 0 },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+        pagebreak: { mode: ['css', 'legacy'] }
     }).from(element).save();
 }
 
-function shareSlip() {
-    if (navigator.share) {
-        navigator.share({ title: 'TUKNBD সঞ্চয় স্লিপ', text: 'সঞ্চয় স্লিপ জেনারেট করা হয়েছে', url: window.location.href });
-    } else {
-        showToast('শেয়ার করার জন্য স্ক্রিনশট নিন', 'info');
+async function shareSlip() {
+    const element = document.querySelector('#slipBody .premium-slip');
+    if (!element) { showToast('আগে স্লিপ তৈরি করুন', 'error'); return; }
+    const fullText = getCompleteSlipText();
+    try {
+        if (typeof html2canvas === 'function') {
+            const canvas = await html2canvas(element, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
+            const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+            if (blob) {
+                const file = new File([blob], 'TUKNBD_Savings_Slip.png', { type: 'image/png' });
+                if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+                    await navigator.share({ title: 'TUKNBD পূর্ণাঙ্গ সঞ্চয় স্লিপ', text: fullText, files: [file] });
+                    return;
+                }
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = 'TUKNBD_Savings_Slip.png';
+                link.click();
+                URL.revokeObjectURL(link.href);
+                showToast('পূর্ণাঙ্গ স্লিপের ছবি ডাউনলোড হয়েছে; এখন শেয়ার করতে পারবেন', 'success');
+                return;
+            }
+        }
+        if (navigator.share) {
+            await navigator.share({ title: 'TUKNBD পূর্ণাঙ্গ সঞ্চয় স্লিপ', text: fullText });
+        } else if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(fullText);
+            showToast('পূর্ণাঙ্গ স্লিপের সব তথ্য কপি হয়েছে', 'success');
+        } else {
+            showToast('পিডিএফ ডাউনলোড করে শেয়ার করুন', 'info');
+        }
+    } catch (error) {
+        if (error.name !== 'AbortError') {
+            console.error('Slip share failed:', error);
+            showToast('শেয়ার করা যায়নি; পূর্ণাঙ্গ PDF ডাউনলোড করে শেয়ার করুন', 'error');
+        }
     }
 }
 
 function shareWhatsApp() {
-    const slipNumber = document.getElementById('slipNumber').innerText;
-    const text = `TUKNBD সঞ্চয় স্লিপ\nস্লিপ নং: ${slipNumber}\nসদস্য: ${currentMember?.full_name}\nপরিমাণ: ${document.getElementById('totalAmountDisplay').innerText}\nতারিখ: ${new Date().toLocaleDateString()}`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+    try {
+        const text = getCompleteSlipText();
+        window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+    } catch (error) {
+        showToast(error.message, 'error');
+    }
 }
 
 document.getElementById('searchInput')?.addEventListener('keypress', function(e) { if (e.key === 'Enter') searchMember(); });
