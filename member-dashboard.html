@@ -7053,42 +7053,54 @@ async function openAddressModal() {
             return;
         }
         
-        // 🔒 দ্বিতীয়বার চেক
-        if (memberData.profile_updated === true) {
-            showToast('❌ আপনি ইতিমধ্যে একবার আপডেট করেছেন! 🔒 দ্বিতীয়বার সম্ভব নয়।', 'error');
-            if (typeof checkProfileUpdateStatus === 'function') {
-                await checkProfileUpdateStatus();
-            }
-            return;
-        }
-        
-        // 🔒 Locked fields পপুলেট
+        // 🔒 প্রতিটি ফিল্ড আলাদাভাবে লক: DB lock list অথবা আগে থেকেই থাকা মান
         document.getElementById('fullName').value = memberData.full_name || '';
         document.getElementById('memberMobileInput').value = memberData.mobile || '';
         document.getElementById('fatherName').value = memberData.father_name || 'যোগ করা হয়নি';
         document.getElementById('motherName').value = memberData.mother_name || 'যোগ করা হয়নি';
-        
-        // ✏️ Editable fields পপুলেট
-        const setValue = (id, value) => {
-            const el = document.getElementById(id);
-            if (el) el.value = value || '';
+
+        const profileFieldMap = {
+            dateOfBirth: ['date_of_birth', memberData.date_of_birth],
+            birthCertificateNo: ['birth_certificate_no', memberData.birth_certificate_no],
+            voterIdNo: ['voter_id_no', memberData.voter_id_no],
+            education: ['education', memberData.education],
+            occupation: ['occupation', memberData.occupation],
+            emailAddress: ['email', memberData.email],
+            bkashNumber: ['bkash_number', memberData.bkash_number],
+            nagadNumber: ['nagad_number', memberData.nagad_number],
+            presentAddress: ['present_address', memberData.present_address],
+            permanentAddress: ['permanent_address', memberData.permanent_address],
+            nomineeName: ['nominee_name', memberData.nominee_name],
+            nomineeRelation: ['nominee_relation', memberData.nominee_relation],
+            nomineeMobile: ['nominee_mobile', memberData.nominee_mobile],
+            nomineeIdNo: ['nominee_id_no', memberData.nominee_id_no],
+            nomineeAddress: ['nominee_address', memberData.nominee_address]
         };
-        
-        setValue('dateOfBirth', memberData.date_of_birth);
-        setValue('birthCertificateNo', memberData.birth_certificate_no);
-        setValue('voterIdNo', memberData.voter_id_no);
-        setValue('education', memberData.education);
-        setValue('occupation', memberData.occupation);
-        setValue('emailAddress', memberData.email);
-        setValue('bkashNumber', memberData.bkash_number);
-        setValue('nagadNumber', memberData.nagad_number);
-        setValue('presentAddress', memberData.present_address);
-        setValue('permanentAddress', memberData.permanent_address);
-        setValue('nomineeName', memberData.nominee_name);
-        setValue('nomineeRelation', memberData.nominee_relation);
-        setValue('nomineeMobile', memberData.nominee_mobile);
-        setValue('nomineeIdNo', memberData.nominee_id_no);
-        setValue('nomineeAddress', memberData.nominee_address);
+        const lockedFields = Array.isArray(memberData.profile_locked_fields)
+            ? memberData.profile_locked_fields : [];
+
+        Object.entries(profileFieldMap).forEach(([inputId, [dbField, value]]) => {
+            const el = document.getElementById(inputId);
+            if (!el) return;
+            el.value = value ?? '';
+            const hasValue = value !== null && value !== undefined && String(value).trim() !== '';
+            const isLocked = lockedFields.includes(dbField) || hasValue;
+            el.disabled = isLocked;
+            el.classList.toggle('bg-gray-100', isLocked);
+            el.classList.toggle('text-gray-500', isLocked);
+            el.title = isLocked ? 'এই তথ্যটি ইতিমধ্যে সংরক্ষিত ও লক করা হয়েছে' : 'তথ্যটি একবারই পূরণ করতে পারবেন';
+            const parent = el.parentElement;
+            if (parent) {
+                parent.querySelector('[data-profile-lock-indicator]')?.remove();
+                if (isLocked) {
+                    const indicator = document.createElement('span');
+                    indicator.dataset.profileLockIndicator = 'true';
+                    indicator.className = 'inline-flex items-center gap-1 text-xs text-emerald-700 mt-1';
+                    indicator.innerHTML = '<i class="fas fa-lock"></i> সংরক্ষিত ও লক';
+                    parent.appendChild(indicator);
+                }
+            }
+        });
         
         // Checkbox uncheck
         const confirmCheckbox = document.getElementById('confirmProfileUpdate');
@@ -7144,128 +7156,99 @@ function closeAddressModalOnOverlay(e) {
 
 document.getElementById('addressForm')?.addEventListener('submit', async function(e) {
     e.preventDefault();
-    
-    console.log('💾 প্রোফাইল আপডেট শুরু...');
-    
-    // ১. Checkbox ভ্যালিডেশন
+
     const confirmCheckbox = document.getElementById('confirmProfileUpdate');
     if (!confirmCheckbox || !confirmCheckbox.checked) {
-        showToast('❌ নিশ্চিতকরণ চেকবক্সে টিক দিন!', 'error');
+        showToast('নিশ্চিতকরণ চেকবক্সে টিক দিন!', 'error');
         return;
     }
-    
-    // ২. Editable Fields থেকে মান নিন
-    const updateData = {
-        date_of_birth: document.getElementById('dateOfBirth')?.value || null,
-        birth_certificate_no: document.getElementById('birthCertificateNo')?.value.trim() || null,
-        voter_id_no: document.getElementById('voterIdNo')?.value.trim() || null,
-        education: document.getElementById('education')?.value.trim() || null,
-        occupation: document.getElementById('occupation')?.value.trim() || null,
-        email: document.getElementById('emailAddress')?.value.trim() || null,
-        bkash_number: document.getElementById('bkashNumber')?.value.trim() || null,
-        nagad_number: document.getElementById('nagadNumber')?.value.trim() || null,
-        present_address: document.getElementById('presentAddress')?.value.trim() || null,
-        permanent_address: document.getElementById('permanentAddress')?.value.trim() || null,
-        nominee_name: document.getElementById('nomineeName')?.value.trim() || null,
-        nominee_relation: document.getElementById('nomineeRelation')?.value || null,
-        nominee_mobile: document.getElementById('nomineeMobile')?.value.trim() || null,
-        nominee_id_no: document.getElementById('nomineeIdNo')?.value.trim() || null,
-        nominee_address: document.getElementById('nomineeAddress')?.value.trim() || null,
-        profile_updated: true,
-        profile_updated_at: new Date().toISOString()
+
+    const fieldMap = {
+        dateOfBirth: 'date_of_birth',
+        birthCertificateNo: 'birth_certificate_no',
+        voterIdNo: 'voter_id_no',
+        education: 'education',
+        occupation: 'occupation',
+        emailAddress: 'email',
+        bkashNumber: 'bkash_number',
+        nagadNumber: 'nagad_number',
+        presentAddress: 'present_address',
+        permanentAddress: 'permanent_address',
+        nomineeName: 'nominee_name',
+        nomineeRelation: 'nominee_relation',
+        nomineeMobile: 'nominee_mobile',
+        nomineeIdNo: 'nominee_id_no',
+        nomineeAddress: 'nominee_address'
     };
-    
-    // ⚠️ full_name, father_name, mother_name, mobile — কখনোই update হবে না
-    
-    // ৩. Validation
-    const hasAnyData = Object.values(updateData).some(v => v && v !== true && v !== false);
-    
-    if (!hasAnyData) {
-        showToast('❌ অন্তত একটি তথ্য পূরণ করুন!', 'error');
-        return;
-    }
-    
-    // ৪. Submit বাটন disable
+
     const submitBtn = this.querySelector('button[type="submit"]');
     const originalText = submitBtn?.innerHTML;
     if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.innerHTML = '<span class="loading-spinner"></span> সংরক্ষণ হচ্ছে...';
     }
-    
-    // ৫. Database Update
+
     try {
         const client = await initSupabase();
-        if (!client) {
-            showToast('❌ সার্ভার সংযোগ সমস্যা!', 'error');
-            return;
-        }
-        
-        // ✅ Server-side final check
-        const { data: checkData } = await client
+        if (!client) throw new Error('সার্ভার সংযোগ পাওয়া যায়নি');
+
+        // DB থেকে সর্বশেষ lock list ও field values নিয়ে stale form submit প্রতিরোধ
+        const selectFields = ['profile_locked_fields', ...Object.values(fieldMap)].join(',');
+        const { data: latest, error: readError } = await client
             .from('members')
-            .select('profile_updated')
+            .select(selectFields)
             .eq('member_id', currentUser.id)
             .single();
-        
-        if (checkData && checkData.profile_updated === true) {
-            showToast('❌ আপনি ইতিমধ্যে একবার আপডেট করেছেন! 🔒', 'error');
-            closeAddressModal();
-            await checkProfileUpdateStatus();
+        if (readError || !latest) throw readError || new Error('সদস্যের তথ্য পাওয়া যায়নি');
+
+        const locked = Array.isArray(latest.profile_locked_fields) ? latest.profile_locked_fields : [];
+        const updateData = {};
+        const blockedFields = [];
+
+        Object.entries(fieldMap).forEach(([inputId, dbField]) => {
+            const el = document.getElementById(inputId);
+            if (!el || el.disabled) return;
+            const value = String(el.value ?? '').trim();
+            if (!value) return;
+
+            const existing = latest[dbField];
+            const alreadyHasValue = existing !== null && existing !== undefined && String(existing).trim() !== '';
+            if (locked.includes(dbField) || alreadyHasValue) {
+                blockedFields.push(dbField);
+                return;
+            }
+            updateData[dbField] = value;
+        });
+
+        if (Object.keys(updateData).length === 0) {
+            showToast('নতুন কোনো তথ্য পূরণ করা হয়নি। খালি ফিল্ড পূরণ করে আবার চেষ্টা করুন।', 'error');
             return;
         }
-        
-        console.log('📤 Update data:', updateData);
-        
-        // ✅ Update — শুধু editable fields
+
+        console.log('📤 নতুন প্রোফাইল ফিল্ড সংরক্ষণ:', Object.keys(updateData));
         const { error: updateError } = await client
             .from('members')
             .update(updateData)
             .eq('member_id', currentUser.id);
-        
-        if (updateError) {
-            console.error('❌ Update error:', updateError);
-            showToast('❌ আপডেট ব্যর্থ: ' + updateError.message, 'error');
-            return;
-        }
-        
-        // ৬. Local State আপডেট
-        currentUser.presentAddress = updateData.present_address;
-        currentUser.permanentAddress = updateData.permanent_address;
-        currentUser.email = updateData.email;
-        currentUser.profile_updated = true;
-        currentUser.profile_updated_at = updateData.profile_updated_at;
-        
-        try {
-            const storedUser = sessionStorage.getItem('tukn_logged_member');
-            if (storedUser) {
-                const user = JSON.parse(storedUser);
-                user.present_address = updateData.present_address;
-                user.permanent_address = updateData.permanent_address;
-                user.email = updateData.email;
-                user.profile_updated = true;
-                sessionStorage.setItem('tukn_logged_member', JSON.stringify(user));
-            }
-        } catch(syncErr) {
-            console.warn('sessionStorage sync warning:', syncErr);
-        }
-        
-        // ৭. সফল মেসেজ
-        showToast('✅ আপনার তথ্য সফলভাবে আপডেট হয়েছে!\n🔒 প্রোফাইল এখন লক করা হয়েছে।', 'success');
-        
-        // ৮. Modal বন্ধ
+        if (updateError) throw updateError;
+
+        // Session-এ শুধু সদ্য সংরক্ষিত মান sync; legacy profile_updated আর lock decision নয়
+        Object.entries(updateData).forEach(([field, value]) => {
+            const sessionKey = {
+                present_address: 'present_address',
+                permanent_address: 'permanent_address',
+                email: 'email'
+            }[field];
+            if (sessionKey) currentUser[sessionKey] = value;
+        });
+
+        showToast('আপনার নতুন তথ্য সফলভাবে সংরক্ষিত হয়েছে। সংরক্ষিত ফিল্ডগুলো এখন লক।', 'success');
         closeAddressModal();
-        
-        // ৯. UI Refresh
-        if (typeof checkProfileUpdateStatus === 'function') {
-            await checkProfileUpdateStatus();
-        }
-        
-        console.log('✅ প্রোফাইল আপডেট সফল');
-        
+        await loadMyProfileDetails();
+        await checkProfileUpdateStatus();
     } catch (error) {
         console.error('❌ Profile update error:', error);
-        showToast('❌ আপডেট করতে ব্যর্থ: ' + (error.message || 'অজানা ত্রুটি'), 'error');
+        showToast('আপডেট করতে ব্যর্থ: ' + (error.message || 'অজানা ত্রুটি'), 'error');
     } finally {
         if (submitBtn) {
             submitBtn.disabled = false;
@@ -7348,41 +7331,30 @@ document.getElementById('addressForm')?.addEventListener('submit', async functio
             `;
         }
         
-        // ✅ Lock Status অনুযায়ী UI দেখান
-        if (data.profile_updated === true) {
-            // প্রোফাইল লকড
-            if (lockMsg) {
-                lockMsg.classList.remove('hidden');
-                const dateEl = document.getElementById('profileUpdatedDate');
-                if (dateEl && data.profile_updated_at) {
-                    dateEl.textContent = formatDateTimeBD(data.profile_updated_at);
-                }
-            }
-            if (btnContainer) {
-                btnContainer.style.display = 'none';
-            }
-            if (statusDiv) {
-                statusDiv.innerHTML = `
-                    <span class="bg-green-100 text-green-700 px-3 py-1 rounded-full text-xs font-semibold">
-                        <i class="fas fa-check-circle mr-1"></i> প্রোফাইল সম্পূর্ণ
-                    </span>
-                `;
-            }
-        } else {
-            // আপডেট করা যায়
-            if (lockMsg) {
-                lockMsg.classList.add('hidden');
-            }
-            if (btnContainer) {
-                btnContainer.style.display = 'block';
-            }
-            if (statusDiv) {
-                statusDiv.innerHTML = `
-                    <span class="bg-amber-100 text-amber-700 px-3 py-1 rounded-full text-xs font-semibold">
-                        <i class="fas fa-edit mr-1"></i> আপডেট করুন
-                    </span>
-                `;
-            }
+        // 🔒 Legacy profile_updated নয়, per-field lock অনুযায়ী অবস্থা
+        const profileFieldNames = [
+            'date_of_birth', 'birth_certificate_no', 'voter_id_no', 'education',
+            'occupation', 'email', 'bkash_number', 'nagad_number', 'present_address',
+            'permanent_address', 'nominee_name', 'nominee_relation', 'nominee_mobile',
+            'nominee_id_no', 'nominee_address'
+        ];
+        const lockedFields = Array.isArray(data.profile_locked_fields) ? data.profile_locked_fields : [];
+        const completedFields = profileFieldNames.filter(field =>
+            lockedFields.includes(field) ||
+            (data[field] !== null && data[field] !== undefined && String(data[field]).trim() !== '')
+        ).length;
+        const remainingFields = profileFieldNames.length - completedFields;
+
+        if (lockMsg) {
+            lockMsg.classList.toggle('hidden', remainingFields === 0);
+            const dateEl = document.getElementById('profileUpdatedDate');
+            if (dateEl && data.profile_updated_at) dateEl.textContent = formatDateTimeBD(data.profile_updated_at);
+        }
+        if (btnContainer) btnContainer.style.display = remainingFields > 0 ? 'block' : 'none';
+        if (statusDiv) {
+            statusDiv.innerHTML = remainingFields > 0
+                ? `<span class="bg-amber-100 text-amber-700 px-3 py-1 rounded-full text-xs font-semibold"><i class="fas fa-edit mr-1"></i> আরও ${remainingFields}টি তথ্য যোগ করা যাবে</span>`
+                : `<span class="bg-green-100 text-green-700 px-3 py-1 rounded-full text-xs font-semibold"><i class="fas fa-check-circle mr-1"></i> সব তথ্য সম্পন্ন ও লক</span>`;
         }
         
         // Local state আপডেট
