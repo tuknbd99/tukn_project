@@ -3490,6 +3490,8 @@ body.dark-mode .total-fund-card {
             </div>
         </div>
         
+        <div id="pendingWithdrawalNotice" class="hidden bg-amber-50 border-2 border-amber-300 rounded-xl p-4 mb-4" role="status" aria-live="polite"></div>
+
         <!-- Withdrawal History -->
         <div class="bg-white rounded-xl shadow-md p-4 mb-6">
             <div class="flex justify-between items-center mb-3">
@@ -9274,7 +9276,56 @@ async function getCurrentMemberLockInStatus() {
     return { isCurrentMember: true, isTermMember: false, verified: true, firstDepositDate, lockInEndDate };
 }
 
+async function getMemberPendingWithdrawal() {
+    const client = await initSupabase();
+    if (!client || !currentUser?.id) {
+        return { ok: false, error: 'সদস্যের তথ্য বা সার্ভার সংযোগ পাওয়া যায়নি।' };
+    }
+    const { data, error } = await client
+        .from('withdrawals')
+        .select('id, type, amount, requested_at')
+        .eq('member_id', currentUser.id)
+        .eq('status', 'pending')
+        .order('requested_at', { ascending: false })
+        .limit(1);
+    if (error) {
+        console.error('Pending withdrawal notice check failed:', error);
+        return { ok: false, error: 'আপনার উত্তোলন আবেদনের অবস্থা যাচাই করা যাচ্ছে না। নিরাপত্তার জন্য নতুন আবেদন সাময়িকভাবে বন্ধ রাখা হয়েছে।' };
+    }
+    return { ok: true, withdrawal: data?.[0] || null };
+}
+
+async function refreshPendingWithdrawalNotice() {
+    const notice = document.getElementById('pendingWithdrawalNotice');
+    if (!notice) return;
+    const result = await getMemberPendingWithdrawal();
+    if (!result.ok) {
+        notice.className = 'bg-red-50 border-2 border-red-300 rounded-xl p-4 mb-4';
+        notice.innerHTML = '<div class="flex items-start gap-3"><i class="fas fa-exclamation-triangle text-red-600 text-xl mt-1"></i><div><p class="font-bold text-red-800">উত্তোলন আবেদন যাচাই করা যাচ্ছে না</p><p class="text-sm text-red-700 mt-1">' + result.error + '</p></div></div>';
+        return;
+    }
+    if (!result.withdrawal) {
+        notice.classList.add('hidden');
+        notice.innerHTML = '';
+        return;
+    }
+    const w = result.withdrawal;
+    const date = w.requested_at ? formatDateTimeBD(w.requested_at) : 'তথ্য পাওয়া যায়নি';
+    notice.className = 'bg-amber-50 border-2 border-amber-300 rounded-xl p-4 mb-4';
+    notice.innerHTML = '<div class="flex items-start gap-3"><div class="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center flex-shrink-0"><i class="fas fa-clock text-amber-700"></i></div><div class="min-w-0"><p class="font-bold text-amber-900">আপনার একটি উত্তোলন আবেদন অনুমোদনের অপেক্ষায় রয়েছে</p><p class="text-sm text-amber-800 mt-1">আবেদনটি নিষ্পত্তি না হওয়া পর্যন্ত নতুন উত্তোলন আবেদন করতে পারবেন না।</p><div class="text-xs text-amber-800 mt-2 flex flex-wrap gap-x-4 gap-y-1"><span>আবেদন ID: <strong>' + w.id + '</strong></span><span>পরিমাণ: <strong>৳' + Number(w.amount || 0).toLocaleString('bn-BD') + '</strong></span><span>তারিখ: <strong>' + date + '</strong></span></div></div></div>';
+}
+
 async function openWithdrawModal(type) {
+    const pendingCheck = await getMemberPendingWithdrawal();
+    if (!pendingCheck.ok || pendingCheck.withdrawal) {
+        await refreshPendingWithdrawalNotice();
+        const w = pendingCheck.withdrawal;
+        document.getElementById('modalTitle').textContent = 'উত্তোলন আবেদন';
+        document.getElementById('withdrawContent').innerHTML = '<div class="bg-amber-50 border-2 border-amber-300 rounded-xl p-4"><div class="text-center mb-3"><i class="fas fa-clock text-amber-600 text-3xl"></i></div><p class="font-bold text-amber-900 text-center">' + (w ? 'আপনার একটি উত্তোলন আবেদন অনুমোদনের অপেক্ষায় রয়েছে।' : 'উত্তোলন আবেদনের অবস্থা যাচাই করা যাচ্ছে না।') + '</p><p class="text-sm text-amber-800 text-center mt-2">' + (w ? 'আবেদন ID: ' + w.id + ' | পরিমাণ: ৳' + Number(w.amount || 0).toLocaleString('bn-BD') + '. আবেদনটি নিষ্পত্তি হলে নতুন আবেদন করতে পারবেন।' : pendingCheck.error) + '</p><button onclick="closeWithdrawModal()" class="w-full mt-4 bg-gray-600 text-white py-2 rounded-lg">বন্ধ করুন</button></div>';
+        document.getElementById('withdrawModal').classList.remove('hidden');
+        document.getElementById('withdrawModal').classList.add('flex');
+        return;
+    }
     let title = '', balance = 0, fieldLabel = '';
     
     if(type === 'bonus') { 
@@ -9582,7 +9633,17 @@ function toggleWithdrawMethodFields() {
 // ============================================================
 // সব লভ্যাংশ একসাথে উত্তোলন - মেয়াদী সদস্যদের জন্য অনুমোদিত
 // ============================================================
-function openWithdrawAllModal() {
+async function openWithdrawAllModal() {
+    const pendingCheck = await getMemberPendingWithdrawal();
+    if (!pendingCheck.ok || pendingCheck.withdrawal) {
+        await refreshPendingWithdrawalNotice();
+        const w = pendingCheck.withdrawal;
+        document.getElementById('modalTitle').textContent = 'উত্তোলন আবেদন';
+        document.getElementById('withdrawContent').innerHTML = '<div class="bg-amber-50 border-2 border-amber-300 rounded-xl p-4"><p class="font-bold text-amber-900 text-center">' + (w ? 'আপনার একটি উত্তোলন আবেদন অনুমোদনের অপেক্ষায় রয়েছে।' : 'উত্তোলন আবেদনের অবস্থা যাচাই করা যাচ্ছে না।') + '</p><p class="text-sm text-amber-800 text-center mt-2">' + (w ? 'আবেদন ID: ' + w.id + ' | পরিমাণ: ৳' + Number(w.amount || 0).toLocaleString('bn-BD') + '. আবেদনটি নিষ্পত্তি হলে নতুন আবেদন করতে পারবেন।' : pendingCheck.error) + '</p><button onclick="closeWithdrawModal()" class="w-full mt-4 bg-gray-600 text-white py-2 rounded-lg">বন্ধ করুন</button></div>';
+        document.getElementById('withdrawModal').classList.remove('hidden');
+        document.getElementById('withdrawModal').classList.add('flex');
+        return;
+    }
     const savingsProfit = userFunds.savingsProfit || 0;
     const investmentProfit = userFunds.investmentProfit || 0;
     const referralProfit = userFunds.referralProfit || 0;
@@ -17552,6 +17613,12 @@ window.toggleLeaderboardHeight = toggleLeaderboardHeight;
     
     console.log('✅ Leaderboard section toggle loaded!');
     
+    // উত্তোলন পেন্ডিং নোটিশ — লগইনের পর ড্যাশবোর্ডে দেখান
+    document.addEventListener('DOMContentLoaded', () => {
+        setTimeout(refreshPendingWithdrawalNotice, 1200);
+    });
+    window.refreshPendingWithdrawalNotice = refreshPendingWithdrawalNotice;
+
     // ═══════════════════════════════════════════════════════════
     // 🌐 GLOBAL EXPOSE
     // ═══════════════════════════════════════════════════════════
