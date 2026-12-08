@@ -7258,6 +7258,23 @@ document.getElementById('addressForm')?.addEventListener('submit', async functio
             .eq('member_id', currentUser.id);
         if (updateError) throw updateError;
 
+        // সফল বার্তা দেওয়ার আগে RPC দিয়ে DB-তে সত্যিই লেখা হয়েছে কি না যাচাই
+        const { data: verifyRows, error: verifyError } = await client.rpc('get_member_by_id', {
+            input_id: currentUser.id
+        });
+        if (verifyError) throw verifyError;
+        const verified = Array.isArray(verifyRows)
+            ? (verifyRows.length === 1 ? verifyRows[0] : null)
+            : verifyRows;
+        if (!verified) throw new Error('আপডেটের পর সদস্যের রেকর্ড পাওয়া যায়নি');
+        const notSaved = Object.entries(updateData).filter(([field, value]) =>
+            String(verified[field] ?? '').trim() !== String(value).trim()
+        );
+        if (notSaved.length) {
+            console.error('❌ DB verification failed:', notSaved.map(([field]) => field));
+            throw new Error('তথ্য ডেটাবেসে সংরক্ষিত হয়েছে কি না নিশ্চিত হওয়া যায়নি। পুনরায় চেষ্টা করার আগে অ্যাডমিনকে জানান।');
+        }
+
         // Session-এ শুধু সদ্য সংরক্ষিত মান sync; legacy profile_updated আর lock decision নয়
         Object.entries(updateData).forEach(([field, value]) => {
             const sessionKey = {
@@ -7322,39 +7339,52 @@ document.getElementById('addressForm')?.addEventListener('submit', async functio
             return;
         }
         
-        // ✅ Profile Display Grid তৈরি করুন
+        // ✅ সব প্রোফাইল ফিল্ডের তথ্য ও নিবন্ধনের পুরোনো কলাম একসাথে দেখান
         if (grid) {
-            grid.innerHTML = `
+            const safe = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[ch]));
+            const joinAddress = (prefix) => [
+                data[prefix + '_village'], data[prefix + '_post_office'],
+                data[prefix + '_thana'], data[prefix + '_district'],
+                data[prefix + '_division'], data[prefix + '_details']
+            ].filter(Boolean).join(', ');
+            const present = data.present_address || joinAddress('present');
+            const permanent = data.permanent_address || joinAddress('permanent');
+            const idType = String(data.id_type || '');
+            const idNumber = data.id_number || '';
+            const birthId = data.birth_certificate_no || (idType.includes('জন্ম') ? idNumber : '');
+            const voterId = data.voter_id_no || (idType.includes('এনআইডি') ? idNumber : '');
+            const mask = value => value ? ('••••••' + String(value).slice(-4)) : '';
+            const nomineeId = data.nominee_id_no || data.nominee_nid || '';
+            const rows = [
+                ['পূর্ণ নাম', data.full_name || data.name],
+                ['পিতার নাম', data.father_name],
+                ['মাতার নাম', data.mother_name],
+                ['জন্ম তারিখ', data.date_of_birth || data.dob],
+                ['জন্মনিবন্ধন নম্বর', mask(birthId)],
+                ['এনআইডি নম্বর', mask(voterId)],
+                ['শিক্ষাগত যোগ্যতা', data.education],
+                ['পেশা', data.occupation || data.profession],
+                ['মোবাইল নম্বর', data.mobile],
+                ['ইমেইল', data.email],
+                ['বিকাশ নম্বর', data.bkash_number],
+                ['নগদ নম্বর', data.nagad_number],
+                ['বর্তমান ঠিকানা', present],
+                ['স্থায়ী ঠিকানা', permanent],
+                ['নমিনির নাম', data.nominee_name],
+                ['নমিনির সম্পর্ক', data.nominee_relation],
+                ['নমিনির মোবাইল', data.nominee_mobile],
+                ['নমিনির পরিচয়পত্র', mask(nomineeId)],
+                ['নমিনির ঠিকানা', data.nominee_address || data.nominee_details],
+                ['সদস্য আইডি', currentUser.id]
+            ];
+            grid.innerHTML = rows.map(([label, value]) => `
                 <div class="bg-gray-50 p-3 rounded-lg border border-gray-200">
-                    <p class="text-xs text-gray-500 mb-1"><i class="fas fa-user mr-1"></i>পূর্ণ নাম</p>
-                    <p class="font-semibold text-gray-800">${data.full_name || 'যোগ করা হয়নি'}</p>
+                    <p class="text-xs text-gray-500 mb-1">${safe(label)}</p>
+                    <p class="font-medium text-gray-800">${safe(value) || 'তথ্য দেওয়া হয়নি'}</p>
                 </div>
-                
-                <div class="bg-gray-50 p-3 rounded-lg border border-gray-200">
-                    <p class="text-xs text-gray-500 mb-1"><i class="fas fa-mobile-alt mr-1"></i>মোবাইল নম্বর</p>
-                    <p class="font-semibold text-gray-800">${data.mobile || 'যোগ করা হয়নি'}</p>
-                </div>
-                
-                <div class="bg-gray-50 p-3 rounded-lg border border-gray-200">
-                    <p class="text-xs text-gray-500 mb-1"><i class="fas fa-envelope mr-1"></i>ইমেইল</p>
-                    <p class="font-semibold text-gray-800">${data.email || 'যোগ করা হয়নি'}</p>
-                </div>
-                
-                <div class="bg-gray-50 p-3 rounded-lg border border-gray-200">
-                    <p class="text-xs text-gray-500 mb-1"><i class="fas fa-id-card mr-1"></i>সদস্য আইডি</p>
-                    <p class="font-semibold text-gray-800">${currentUser.id}</p>
-                </div>
-                
-                <div class="bg-blue-50 p-3 rounded-lg border border-blue-200 col-span-full">
-                    <p class="text-xs text-blue-600 mb-1"><i class="fas fa-home mr-1"></i>বর্তমান ঠিকানা</p>
-                    <p class="font-medium text-gray-800" id="presentAddressDisplay">${data.present_address || 'যোগ করা হয়নি'}</p>
-                </div>
-                
-                <div class="bg-purple-50 p-3 rounded-lg border border-purple-200 col-span-full">
-                    <p class="text-xs text-purple-600 mb-1"><i class="fas fa-map-marker-alt mr-1"></i>স্থায়ী ঠিকানা</p>
-                    <p class="font-medium text-gray-800" id="permanentAddressDisplay">${data.permanent_address || 'যোগ করা হয়নি'}</p>
-                </div>
-            `;
+            `).join('');
         }
         
         // 🔒 Legacy profile_updated নয়, per-field lock অনুযায়ী অবস্থা
