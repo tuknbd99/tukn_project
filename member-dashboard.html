@@ -9643,10 +9643,13 @@ function openWithdrawAllModal() {
 // ✅ submitWithdraw() — পেন্ডিং উত্তোলন চেক সহ
 // ============================================================
 function submitWithdraw(type) {
-    
-    // ============================================================
-    // 🆕 পেন্ডিং উত্তোলন চেক (async wrapper)
-    // ============================================================
+    if (window.__tuknWithdrawalSubmitting) {
+        showToast('⏳ আপনার উত্তোলন অনুরোধ প্রক্রিয়াধীন। অনুগ্রহ করে অপেক্ষা করুন।', 'info');
+        return;
+    }
+    window.__tuknWithdrawalSubmitting = true;
+
+    // পেন্ডিং উত্তোলন চেক — সব ধরনের উত্তোলনের জন্য
     (async () => {
         const client = await initSupabase();
         if (!client) {
@@ -9663,6 +9666,8 @@ function submitWithdraw(type) {
         
         if (pendingErr) {
             console.error('❌ Pending withdrawal check error:', pendingErr);
+            showToast('❌ আগের উত্তোলনের অনুরোধ যাচাই করা যায়নি। নিরাপত্তার জন্য নতুন অনুরোধ নেওয়া হচ্ছে না। পরে আবার চেষ্টা করুন।', 'error');
+            return;
         }
         
         if (pendingWithdrawals && pendingWithdrawals.length > 0) {
@@ -9859,9 +9864,14 @@ function submitWithdraw(type) {
         // ৪. কনফার্মেশন
         // ============================================================
         if (confirm(`আপনি কি ${amount.toFixed(2)} টাকা ${typeName} থেকে উত্তোলন করতে চান?\n\nগ্রহীতা: ${receiverInfo}`)) {
-            saveWithdrawRequest(typeName, amount, method, receiverDetails, typeName);
+            await saveWithdrawRequest(typeName, amount, method, receiverDetails, typeName);
         }
-    })();
+    })().catch(error => {
+        console.error('❌ submitWithdraw unexpected error:', error);
+        showToast('❌ উত্তোলন অনুরোধ প্রক্রিয়ায় সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'error');
+    }).finally(() => {
+        window.__tuknWithdrawalSubmitting = false;
+    });
 }  
 
 // ============================================================
@@ -9888,6 +9898,26 @@ async function saveWithdrawRequest(typeName, amount, method, receiverDetails, di
         
         console.log('📤 Normalized type:', normalizedType);
         
+        // Insert-এর ঠিক আগে আবার pending request যাচাই করুন।
+        const { data: existingPending, error: existingPendingError } = await client
+            .from('withdrawals')
+            .select('id, type, amount, requested_at')
+            .eq('member_id', currentUser.id)
+            .eq('status', 'pending')
+            .order('requested_at', { ascending: false })
+            .limit(1);
+
+        if (existingPendingError) {
+            console.error('❌ Final pending withdrawal check failed:', existingPendingError);
+            showToast('❌ আগের উত্তোলনের অবস্থা যাচাই করা যায়নি। নিরাপত্তার জন্য অনুরোধ জমা বন্ধ রাখা হয়েছে।', 'error');
+            return;
+        }
+        if (existingPending && existingPending.length > 0) {
+            const w = existingPending[0];
+            showToast(`⚠️ আপনার ${w.type || 'একটি'} উত্তোলনের অনুরোধ এখনো পেন্ডিং আছে। সেটির নিষ্পত্তি না হওয়া পর্যন্ত নতুন অনুরোধ করা যাবে না।`, 'error');
+            return;
+        }
+
         // ✅ withdraw data তৈরি
         const withdrawData = {
             member_id: currentUser.id,
@@ -9924,7 +9954,11 @@ async function saveWithdrawRequest(typeName, amount, method, receiverDetails, di
             
         if(error) {
             console.error('❌ উত্তোলন রিকোয়েস্ট সেভ error:', error);
-            showToast('❌ উত্তোলন রিকোয়েস্ট জমা দিতে ব্যর্থ: ' + error.message, 'error');
+            if (error.code === '23505') {
+                showToast('⚠️ আপনার একটি উত্তোলন অনুরোধ ইতিমধ্যে পেন্ডিং আছে। সেটির নিষ্পত্তি না হওয়া পর্যন্ত নতুন অনুরোধ করা যাবে না।', 'error');
+            } else {
+                showToast('❌ উত্তোলন রিকোয়েস্ট জমা দিতে ব্যর্থ: ' + error.message, 'error');
+            }
             return;
         }
 
