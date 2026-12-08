@@ -94,7 +94,7 @@ function jsonResponse(body: unknown, status: number, headers: Record<string, str
 }
 
 const PAYMENT_COLUMNS =
-  "id,member_id,member_name,mobile,month,year,amount,payment_method,sender_mobile,transaction_id,status,submitted_at,approved_at,voucher_slip_no,reject_reason,note,bank_name,branch_name,account_number,account_name,bank_phone,receiver_id,receiver_name,receiver_mobile,is_first_payment";
+  "id,member_id,member_name,mobile,member_type,month,year,amount,payment_method,sender_mobile,transaction_id,status,submitted_at,approved_at,approved_by,voucher_slip_no,reject_reason,note,bank_name,branch_name,account_number,account_name,bank_phone,receiver_id,receiver_name,receiver_mobile,is_first_payment";
 
 Deno.serve(async (req) => {
   const cors = corsHeaders(req.headers.get("Origin"));
