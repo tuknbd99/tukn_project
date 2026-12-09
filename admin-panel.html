@@ -16350,11 +16350,16 @@ async function loadLoanDuesSmartReport(){
         loans.forEach(loan=>{
             const count=Number(loan.installment_count)||Number(loan.duration_months)||12,emi=Number(loan.emi_amount)||0;
             const start=loan.approved_at?new Date(loan.approved_at):null;if(!start||!emi||!count)return;
-            const schedule=LoanCalc.buildSchedule({amount:loan.amount,durationMonths:count,installmentType:loan.installment_type||'monthly',startDate:start,lateFeePercent:Number(loan.late_fee_percent)||2,graceDays:Number(loan.grace_period_days)||5,payments:byLoan[loan.id]||[]});
-            const installments=schedule.schedule.filter(x=>{
-                const due=new Date(x.dueDate);due.setHours(0,0,0,0);
-                return due<=today&&!x.isPaid&&!x.isWaived&&x.status!=='pending_verification';
-            }).map(x=>({no:x.installmentNo,date:x.dueDate.toLocaleDateString('en-CA'),year:x.dueDate.getFullYear(),month:x.dueDate.getMonth(),emi:Number(x.emiAmount)||0,late_fee:Number(x.lateFee)||0,total_amount:Number(x.totalAmount)||0}));
+            const paymentMap=Object.fromEntries((byLoan[loan.id]||[]).map(p=>[Number(p.installment_no),p]));
+            const type=loan.installment_type||'monthly',latePercent=Number(loan.late_fee_percent)||2,grace=Number(loan.grace_period_days)||5,installments=[];
+            for(let no=1;no<=count;no++){
+                const due=LoanCalc.getDueDate(start,no,type);due.setHours(0,0,0,0);
+                const payment=paymentMap[no]||null,status=payment?.status||'pending';
+                const paid=status==='approved'||status==='paid',waived=payment?.installment_waived===true;
+                if(due>today||paid||waived||status==='pending_verification')continue;
+                const late=payment?.late_fee_locked===true?Number(payment.late_fee)||0:LoanCalc.calculateLateFee(emi,latePercent,due,grace,payment?.late_fee_waived||0);
+                installments.push({no,date:due.toLocaleDateString('en-CA'),year:due.getFullYear(),month:due.getMonth(),emi,late_fee:late,total_amount:Math.round((emi+late)*100)/100});
+            }
             if(!installments.length)return;
             const m=memberMap[loan.member_id]||{};
             smartLoanDueRows.push({loan_id:loan.id,loan_no:loan.application_no||String(loan.id),member_id:loan.member_id,member_name:m.full_name||loan.member_name||'অজানা',mobile:m.mobile||'',installments});
