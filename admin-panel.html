@@ -21880,31 +21880,48 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
         // 💰 loadFundDashboard() — ফান্ড-ভিত্তিক ড্যাশবোর্ড লোডার
         // ============================================================
         async function loadFundDashboard() {
+            if (window._fundDashboardLoading) {
+                console.log('⏳ Fund Dashboard refresh already running; skipping duplicate call.');
+                return;
+            }
+            window._fundDashboardLoading = true;
+            const fundLoadStartedAt = performance.now();
             console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
             console.log('💰 Fund Dashboard লোড হচ্ছে...');
             console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
             
             const client = initSupabaseClient();
             if (!client) {
+                window._fundDashboardLoading = false;
                 console.error('❌ Supabase client নেই');
                 return;
             }
             
             try {
-                // ✅ ১. সদস্যদের সব ফান্ড
-                const { data: members, error: mErr } = await client
-                    .from('members')
-                    .select(`
-                        member_id, full_name, status,
-                        balance,
-                        referral_bonus,
-                        profit_balance_savings,
-                        profit_balance_investment,
-                        profit_balance_referral
-                    `)
-                    .in('status', ['active', 'approved']);
-                
-                if (mErr) throw mErr;
+                // Independent data sources are fetched together to reduce dashboard wait time.
+                const [membersResult, welfareResult, loansResult, loanPaymentsResult, withdrawalsResult] = await Promise.all([
+                    client.from('members')
+                        .select('member_id, full_name, status, balance, referral_bonus, profit_balance_savings, profit_balance_investment, profit_balance_referral')
+                        .in('status', ['active', 'approved']),
+                    client.from('welfare_fund').select('total'),
+                    client.from('loan_applications')
+                        .select('id, amount, profit_amount, service_charge, total_amount, status')
+                        .eq('status', 'approved'),
+                    client.from('loan_payments')
+                        .select('total_amount, emi_amount, late_fee, late_fee_waived, status')
+                        .eq('status', 'approved'),
+                    client.from('withdrawals')
+                        .select('amount, type, fund_type, status')
+                        .eq('status', 'approved')
+                ]);
+                for (const result of [membersResult, welfareResult, loansResult, loanPaymentsResult, withdrawalsResult]) {
+                    if (result.error) throw result.error;
+                }
+                const members = membersResult.data || [];
+                const welfare = welfareResult.data || [];
+                const loans = loansResult.data || [];
+                const loanPayments = loanPaymentsResult.data || [];
+                const withdrawals = withdrawalsResult.data || [];
                 
                 const allMembers = members || [];
                 
@@ -21936,31 +21953,16 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                 const totalProfit = totalProfitSavings + totalProfitInvestment + totalProfitReferral;
                 console.log(`💰 Savings: ${totalSavings}, Referral: ${totalReferral}, Profit: ${totalProfit}`);
                 
-                // ✅ ২. কল্যাণ ফান্ড
-                const { data: welfare } = await client
-                    .from('welfare_fund')
-                    .select('total');
-                const totalWelfare = (welfare || []).reduce((s, w) => s + (Number(w.total) || 0), 0);
-                
-                // ✅ ৩. লোন প্রদান
-                const { data: loans } = await client
-                    .from('loan_applications')
-                    .select('id, amount, profit_amount, service_charge, total_amount, status')
-                    .eq('status', 'approved');
-                
-                const loanList = loans || [];
+                // ✅ ২. কল্যাণ ফান্ড ও লোন (parallel query থেকে পাওয়া)
+                const totalWelfare = welfare.reduce((s, w) => s + (Number(w.total) || 0), 0);
+                const loanList = loans;
                 const totalLoanGiven = loanList.reduce((s, l) => s + (Number(l.amount) || 0), 0);
                 const totalServiceChargeExpected = loanList.reduce((s, l) => s + (Number(l.service_charge) || 0), 0);
                 
                 console.log(`🏦 Loans: ${loanList.length} টি, Amount: ${totalLoanGiven}`);
                 
-                // ✅ ৪. লোন আদায় + লেটফি
-                const { data: loanPayments } = await client
-                    .from('loan_payments')
-                    .select('total_amount, emi_amount, late_fee, late_fee_waived, status')
-                    .eq('status', 'approved');
-                
-                const allLoanPayments = loanPayments || [];
+                // ✅ ৪. লোন আদায় + লেটফি (parallel query থেকে পাওয়া)
+                const allLoanPayments = loanPayments;
                 
                 let totalLoanCollected = 0;
                 let totalLateFeeCollected = 0;
@@ -21980,41 +21982,26 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                     totalLateFeeWaived += waived;
                 });
                 
-                // ✅ মওকুফ আলাদা টেবিলে থাকলে সেটাও চেক
-                try {
-                    const { data: waivers } = await client
-                        .from('loan_waivers')
-                        .select('waived_amount, waiver_type');
-                    
+                // Optional waiver and service-charge sources are checked concurrently.
+                const [waiverResult, serviceResult] = await Promise.allSettled([
+                    client.from('loan_waivers').select('waived_amount, waiver_type'),
+                    client.from('loan_payments').select('service_charge').eq('status', 'approved')
+                ]);
+                if (waiverResult.status === 'fulfilled' && !waiverResult.value.error) {
                     let waiverSum = 0;
-                    (waivers || []).forEach(w => {
-                        if (w.waiver_type === 'late_fee') {
-                            waiverSum += Number(w.waived_amount) || 0;
-                        }
+                    (waiverResult.value.data || []).forEach(w => {
+                        if (w.waiver_type === 'late_fee') waiverSum += Number(w.waived_amount) || 0;
                     });
-                    
-                    if (waiverSum > totalLateFeeWaived) {
-                        totalLateFeeWaived = waiverSum;
-                    }
-                } catch(e) {
-                    // টেবিল না থাকলে skip
+                    if (waiverSum > totalLateFeeWaived) totalLateFeeWaived = waiverSum;
                 }
-                
                 console.log(`📥 Loan Collected: ${totalLoanCollected}, LateFee: ${totalLateFeeCollected}, Waived: ${totalLateFeeWaived}`);
                 
                 // ✅ ৫. সার্ভিস চার্জ আদায়
                 let totalServiceChargeCollected = 0;
-                try {
-                    const { data: servicePayments } = await client
-                        .from('loan_payments')
-                        .select('service_charge')
-                        .eq('status', 'approved');
-                    
-                    (servicePayments || []).forEach(p => {
+                if (serviceResult.status === 'fulfilled' && !serviceResult.value.error) {
+                    (serviceResult.value.data || []).forEach(p => {
                         totalServiceChargeCollected += Number(p.service_charge) || 0;
                     });
-                } catch(e) {
-                    // কলাম না থাকলে skip
                 }
                 
                 if (totalServiceChargeCollected === 0 && totalServiceChargeExpected > 0) {
@@ -22022,12 +22009,7 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                     totalServiceChargeCollected = loanDue <= 0 ? totalServiceChargeExpected : 0;
                 }
                 
-                // ✅ ৬. উত্তোলন ব্রেকডাউন
-                const { data: withdrawals } = await client
-                    .from('withdrawals')
-                    .select('amount, type, fund_type, status')
-                    .eq('status', 'approved');
-                
+                // ✅ ৬. উত্তোলন ব্রেকডাউন (parallel query থেকে পাওয়া)
                 let wdCapital = 0;
                 let wdReferral = 0;
                 let wdProfitSavings = 0;
@@ -22158,14 +22140,16 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                     }
                 }
                 
-                const { count: totalMembers } = await client
-                    .from('members').select('*', { count: 'exact', head: true });
-                const { count: activeMembers } = await client
-                    .from('members').select('*', { count: 'exact', head: true }).eq('status', 'active');
-                const { count: pendingMembers } = await client
-                    .from('members').select('*', { count: 'exact', head: true }).eq('status', 'pending');
-                const { count: inactiveMembers } = await client
-                    .from('members').select('*', { count: 'exact', head: true }).eq('status', 'inactive');
+                const [totalCountResult, activeCountResult, pendingCountResult, inactiveCountResult] = await Promise.all([
+                    client.from('members').select('*', { count: 'exact', head: true }),
+                    client.from('members').select('*', { count: 'exact', head: true }).eq('status', 'active'),
+                    client.from('members').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
+                    client.from('members').select('*', { count: 'exact', head: true }).eq('status', 'inactive')
+                ]);
+                const totalMembers = totalCountResult.count;
+                const activeMembers = activeCountResult.count;
+                const pendingMembers = pendingCountResult.count;
+                const inactiveMembers = inactiveCountResult.count;
                 
                 setText('statActiveMembers', activeMembers || 0);
                 setText('statPendingMembers2', pendingMembers || 0);
@@ -22189,6 +22173,9 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                 if (typeof showToast === 'function') {
                     showToast('❌ ফান্ড ড্যাশবোর্ড লোড করতে সমস্যা: ' + e.message, 'error');
                 }
+            } finally {
+                window._fundDashboardLoading = false;
+                console.log(`⏱️ Fund Dashboard load time: ${Math.round(performance.now() - fundLoadStartedAt)} ms`);
             }
         }
         
