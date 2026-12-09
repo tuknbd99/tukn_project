@@ -1141,6 +1141,28 @@ body {
                 <div class="label">📊 নীট ব্যালেন্স</div>
             </div>
         </div>
+        <section id="branchSmartOverview" class="card mb-3">
+            <div class="card-header">
+                <h3><i class="fas fa-chart-pie"></i> স্মার্ট শাখা সারসংক্ষেপ</h3>
+                <button type="button" class="btn btn-success btn-sm" id="refreshBranchSmartOverview" onclick="loadBranchSmartOverview(true)"><i class="fas fa-sync-alt"></i> আপডেট</button>
+            </div>
+            <div class="card-body">
+                <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
+                    <div class="stat-card green"><div class="label">আজকের অনুমোদিত আদায়</div><div class="number" id="branchTodayCollection">—</div></div>
+                    <div class="stat-card blue"><div class="label">চলতি মাসের অনুমোদিত আদায়</div><div class="number" id="branchMonthCollection">—</div></div>
+                    <div class="stat-card orange"><div class="label">অপেক্ষমাণ জমা</div><div class="number" id="branchPendingPayments">—</div></div>
+                    <div class="stat-card purple"><div class="label">মাসিক সঞ্চয় বকেয়া</div><div class="number" id="branchDueAmount">—</div></div>
+                    <div class="stat-card orange"><div class="label">বকেয়া সদস্য</div><div class="number" id="branchDueMembers">—</div></div>
+                    <div class="stat-card blue"><div class="label">অনুমোদিত অগ্রিম/অন্যান্য জমা</div><div class="number" id="branchAdvanceCollection">—</div></div>
+                </div>
+                <div class="mt-4">
+                    <label for="branchSmartMemberSearch" class="block text-sm font-semibold mb-2">সদস্য স্মার্ট সার্চ</label>
+                    <input id="branchSmartMemberSearch" class="form-input" type="search" autocomplete="off" placeholder="নাম, সদস্য আইডি, মোবাইল বা রেফার কোড লিখুন..." oninput="renderBranchSmartMemberSearch()">
+                    <div id="branchSmartMemberResults" class="mt-2" aria-live="polite"><p style="color:var(--text-muted);font-size:13px;">সদস্য তালিকা লোড হচ্ছে...</p></div>
+                </div>
+                <p id="branchSmartOverviewUpdated" class="mt-3 text-xs" style="color:var(--text-muted);"></p>
+            </div>
+        </section>
         <div id="dashboardContent">
             <div class="text-center py-5">
                 <div class="loading-spinner"></div>
@@ -2279,6 +2301,8 @@ async function refreshPermissions() {
         invalidateMemberCache();
         await updateBadges();
         await loadDashboard();
+        await loadBranchSmartOverview(true);
+        setInterval(() => loadBranchSmartOverview(true), 60000);
         await checkUnreadMessages();
         await checkB2BUnread();
         
@@ -2582,6 +2606,97 @@ async function updateBranchMsgBadge() {
 // ============================================================
 // 📊 DASHBOARD
 // ============================================================
+// ============================================================
+// 🧠 SMART BRANCH OVERVIEW — branch-scoped, read-only analytics
+// ============================================================
+let branchSmartMembersCache = [];
+let branchSmartRefreshBusy = false;
+let branchSmartLastLoadedAt = 0;
+
+function renderBranchSmartMemberSearch() {
+    const root = document.getElementById('branchSmartMemberResults');
+    const input = document.getElementById('branchSmartMemberSearch');
+    if (!root) return;
+    const q = String(input?.value || '').trim().toLowerCase();
+    const rows = (branchSmartMembersCache || []).filter(m => !q ||
+        [m.full_name, m.member_id, m.mobile, m.refer_code].some(v => String(v || '').toLowerCase().includes(q))
+    ).slice(0, 12);
+    if (!rows.length) {
+        root.innerHTML = '<p style="color:var(--text-muted);font-size:13px;padding:10px 0;">কোনো সদস্য পাওয়া যায়নি।</p>';
+        return;
+    }
+    root.innerHTML = '<div class="overflow-x-auto"><table class="data-table"><thead><tr><th>সদস্য</th><th>মোবাইল</th><th>সদস্য আইডি</th><th>ব্যালেন্স</th></tr></thead><tbody>' +
+        rows.map(m => '<tr><td>' + dueEscape(m.full_name || 'নাম নেই') + '</td><td>' + dueEscape(m.mobile || '—') +
+        '</td><td>' + dueEscape(m.member_id || '—') + '</td><td>' + dueEscape(formatAmountWithText(m.balance || 0)) + '</td></tr>').join('') +
+        '</tbody></table></div>' + ((branchSmartMembersCache || []).filter(m => !q ||
+        [m.full_name, m.member_id, m.mobile, m.refer_code].some(v => String(v || '').toLowerCase().includes(q))).length > 12
+        ? '<p class="text-xs mt-2" style="color:var(--text-muted);">আরও ফলাফল আছে; সার্চ আরও নির্দিষ্ট করুন।</p>' : '');
+}
+
+async function loadBranchSmartOverview(force = false) {
+    if (!supabaseClient || !BRANCH_ID || branchSmartRefreshBusy) return;
+    if (!force && Date.now() - branchSmartLastLoadedAt < 45000) return;
+    branchSmartRefreshBusy = true;
+    const refresh = document.getElementById('refreshBranchSmartOverview');
+    if (refresh) { refresh.disabled = true; refresh.innerHTML = '<i class="fas fa-spinner fa-spin"></i> আপডেট হচ্ছে'; }
+    try {
+        const ids = await getMyBranchMemberIds(force);
+        let members = [], payments = [];
+        for (let i = 0; i < ids.length; i += 200) {
+            const batch = ids.slice(i, i + 200);
+            const [mr, pr] = await Promise.all([
+                branchFetchAll(supabaseClient.from('members').select('member_id,full_name,mobile,refer_code,balance,status,member_type,member_term,monthly_due,monthly_savings,approved_at,join_date,created_at').in('member_id', batch), 'smart-overview-members'),
+                branchFetchAll(supabaseClient.from('payments').select('member_id,amount,status,payment_mode,month,year,submitted_at').in('member_id', batch), 'smart-overview-payments')
+            ]);
+            members.push(...mr);
+            payments.push(...pr);
+        }
+        branchSmartMembersCache = members;
+        renderBranchSmartMemberSearch();
+
+        const now = new Date();
+        const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+        const isSameDay = value => {
+            if (!value) return false;
+            const d = new Date(value);
+            return !Number.isNaN(d.getTime()) && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+        };
+        const isSameMonth = value => {
+            if (!value) return false;
+            const d = new Date(value);
+            return !Number.isNaN(d.getTime()) && d >= monthStart && d <= now;
+        };
+        const approved = payments.filter(p => p.status === 'approved');
+        const pending = payments.filter(p => p.status === 'pending');
+        const monthlyModes = ['monthly','মাসিক','monthly_savings','monthly_saving'];
+        const modeOf = p => String(p.payment_mode || 'monthly').trim().toLowerCase();
+        const amount = list => list.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        const todayTotal = amount(approved.filter(p => isSameDay(p.submitted_at)));
+        const monthTotal = amount(approved.filter(p => isSameMonth(p.submitted_at)));
+        const advanceTotal = amount(approved.filter(p => !monthlyModes.includes(modeOf(p))));
+        const dueRows = calculateBranchSavingsDue(members, approved);
+        const dueTotal = dueRows.reduce((sum, row) => sum + (Number(row.due_amount) || 0), 0);
+
+        const setText = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
+        setText('branchTodayCollection', formatAmountWithText(todayTotal));
+        setText('branchMonthCollection', formatAmountWithText(monthTotal));
+        setText('branchPendingPayments', pending.length.toLocaleString('en-BD') + ' টি · ' + formatAmountWithText(amount(pending)));
+        setText('branchDueAmount', formatAmountWithText(dueTotal));
+        setText('branchDueMembers', dueRows.length.toLocaleString('en-BD') + ' জন');
+        setText('branchAdvanceCollection', formatAmountWithText(advanceTotal));
+        setText('branchSmartOverviewUpdated', 'সর্বশেষ আপডেট: ' + now.toLocaleString('bn-BD') + ' · শুধু এই শাখার সদস্যদের তথ্য · কোনো লেনদেন পরিবর্তন করা হয়নি');
+        branchSmartLastLoadedAt = Date.now();
+    } catch (error) {
+        console.error('Smart branch overview error:', error);
+        const root = document.getElementById('branchSmartMemberResults');
+        if (root) root.innerHTML = '<p style="color:var(--danger);font-size:13px;">স্মার্ট সারসংক্ষেপ লোড করা যায়নি। পরে আবার চেষ্টা করুন।</p>';
+        showToast('স্মার্ট শাখা সারসংক্ষেপ লোড করা যায়নি', 'warning');
+    } finally {
+        branchSmartRefreshBusy = false;
+        if (refresh) { refresh.disabled = false; refresh.innerHTML = '<i class="fas fa-sync-alt"></i> আপডেট'; }
+    }
+}
+
 async function loadDashboard() {
     if (!supabaseClient || !BRANCH_ID) return;
     try {
@@ -5399,7 +5514,7 @@ document.addEventListener('DOMContentLoaded', async function() {
 // ✅ GLOBAL EXPOSE
 // ============================================================
 Object.assign(window, {
-    showTab, logout, handleNavClick, loadDashboard, loadMembers, loadPendingMembers,
+    showTab, logout, handleNavClick, loadDashboard, loadBranchSmartOverview, renderBranchSmartMemberSearch, loadMembers, loadPendingMembers,
     loadMemberDetails, loadMemberTransfer, loadPayments, loadPendingPayments,
     loadRejectedPayments, loadWithdrawals, loadPendingWithdrawals, loadAllTransactions,
     loadLoans, loadPendingLoans, loadLoanPayments, loadPendingLoanPayments,
