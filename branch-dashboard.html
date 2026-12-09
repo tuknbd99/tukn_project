@@ -4005,14 +4005,15 @@ async function loadSavingsDue() {
             root.innerHTML = '<div class="text-center py-6" style="color:var(--text-muted);">এই শাখায় কোনো সদস্য নেই।</div>';
             return;
         }
-        const [memberRes,paymentRes] = await Promise.all([
-            safeQuery(supabaseClient.from('members').select('member_id,full_name,mobile,refer_code,referral_code,status,member_type,member_term,monthly_due,monthly_savings,approved_at,join_date,created_at').in('member_id',ids), 'savings-due-members'),
-            safeQuery(supabaseClient.from('payments').select('member_id,month,year,amount,status').in('member_id',ids).eq('status','approved').limit(10000), 'savings-due-payments')
-        ]);
-        if (memberRes.error) throw memberRes.error;
-        if (paymentRes.error) throw paymentRes.error;
-        savingsDueMembers = memberRes.data || [];
-        savingsDueRows = calculateBranchSavingsDue(savingsDueMembers,paymentRes.data || []);
+        savingsDueMembers = [];
+        const duePayments = [];
+        for (let i=0;i<ids.length;i+=200) {
+            const mr=await branchFetchAll(supabaseClient.from('members').select('member_id,full_name,mobile,refer_code,referral_code,status,member_type,member_term,monthly_due,monthly_savings,approved_at,join_date,created_at').in('member_id',ids.slice(i,i+200)), 'savings-due-members');
+            savingsDueMembers.push(...mr);
+            const pr=await branchFetchAll(supabaseClient.from('payments').select('member_id,month,year,amount,status').in('member_id',ids.slice(i,i+200)).eq('status','approved'), 'savings-due-payments');
+            duePayments.push(...pr);
+        }
+        savingsDueRows = calculateBranchSavingsDue(savingsDueMembers,duePayments);
         renderSavingsDueSmartSearch();
     } catch(e) {
         console.error('Savings due load error:',e);
@@ -4059,16 +4060,26 @@ function renderBranchLoanDuesSmart() {
     window.currentBranchLoanDueView=rows;
     if(activeId==='branchLoanDueSearch'){const el=document.getElementById('branchLoanDueSearch');if(el){el.focus();if(caret!==null)el.setSelectionRange(caret,caret);}}
 }
+async function branchFetchAll(query, context) {
+    const rows=[];
+    for(let offset=0;;offset+=1000){
+        const result=await safeQuery(query.range(offset,offset+999),context);
+        if(result.error)throw result.error;
+        rows.push(...(result.data||[]));
+        if(!result.data||result.data.length<1000)break;
+    }
+    return rows;
+}
 async function loadBranchLoanDuesSmart() {
     const root=document.getElementById('loanReportContent');if(!root||!supabaseClient||!BRANCH_ID)return;
     if(typeof LoanCalc==='undefined'){root.innerHTML='<div class="text-red-500 p-4">LoanCalc লোড হয়নি; কিস্তির বকেয়া হিসাব দেখানো যাচ্ছে না।</div>';return;}
     root.innerHTML='<div class="text-center py-5"><div class="loading-spinner"></div><p>লোনের কিস্তি যাচাই হচ্ছে...</p></div>';
     try{
-        const lr=await safeQuery(supabaseClient.from('loan_applications').select('id,member_id,member_name,application_no,amount,emi_amount,installment_count,duration_months,installment_type,approved_at,status,late_fee_percent,grace_period_days').eq('branch_id',BRANCH_ID).eq('status','approved'),'branch-loan-due');
-        if(lr.error)throw lr.error;const loans=lr.data||[],ids=loans.map(l=>l.id),payments=[];
-        for(let i=0;i<ids.length;i+=200){const pr=await safeQuery(supabaseClient.from('loan_payments').select('*').in('loan_id',ids.slice(i,i+200)),'branch-loan-due-payments');if(pr.error)throw pr.error;payments.push(...(pr.data||[]));}
+        const loans=await branchFetchAll(supabaseClient.from('loan_applications').select('id,member_id,member_name,application_no,amount,emi_amount,installment_count,duration_months,installment_type,approved_at,status,late_fee_percent,grace_period_days').eq('branch_id',BRANCH_ID).eq('status','approved'),'branch-loan-due');
+        const ids=loans.map(l=>l.id),payments=[];
+        for(let i=0;i<ids.length;i+=200){const pr=await branchFetchAll(supabaseClient.from('loan_payments').select('*').in('loan_id',ids.slice(i,i+200)),'branch-loan-due-payments');payments.push(...pr);}
         const mids=[...new Set(loans.map(l=>l.member_id).filter(Boolean))],members=[];
-        for(let i=0;i<mids.length;i+=200){const mr=await safeQuery(supabaseClient.from('members').select('member_id,full_name,mobile').in('member_id',mids.slice(i,i+200)),'branch-loan-due-members');if(mr.error)throw mr.error;members.push(...(mr.data||[]));}
+        for(let i=0;i<mids.length;i+=200){const mr=await branchFetchAll(supabaseClient.from('members').select('member_id,full_name,mobile').in('member_id',mids.slice(i,i+200)),'branch-loan-due-members');members.push(...mr);}
         const mm=Object.fromEntries(members.map(m=>[m.member_id,m])),pm={};payments.forEach(p=>{(pm[p.loan_id]??=[]).push(p);});
         const today=new Date();today.setHours(0,0,0,0);branchLoanDueRows=[];
         loans.forEach(loan=>{
