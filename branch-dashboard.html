@@ -1155,6 +1155,20 @@ body {
                     <div class="stat-card orange"><div class="label">বকেয়া সদস্য</div><div class="number" id="branchDueMembers">—</div></div>
                     <div class="stat-card blue"><div class="label">অনুমোদিত অগ্রিম/অন্যান্য জমা</div><div class="number" id="branchAdvanceCollection">—</div></div>
                 </div>
+                <div class="grid md:grid-cols-2 gap-3 mt-4">
+                    <div class="rounded-xl border p-3" style="border-color:var(--border-strong);">
+                        <div class="font-bold text-sm mb-3"><i class="fas fa-chart-line mr-1"></i> গত ৬ মাসের আদায় প্রবণতা</div>
+                        <div id="branchCollectionTrend"><p class="text-xs" style="color:var(--text-muted);">হিসাব লোড হচ্ছে...</p></div>
+                    </div>
+                    <div class="rounded-xl border p-3" style="border-color:var(--border-strong);">
+                        <div class="font-bold text-sm mb-3"><i class="fas fa-bell mr-1"></i> শাখার করণীয়</div>
+                        <div id="branchSmartActionAlerts"><p class="text-xs" style="color:var(--text-muted);">হিসাব লোড হচ্ছে...</p></div>
+                        <div class="flex flex-wrap gap-2 mt-3">
+                            <button type="button" class="btn btn-warning btn-sm" onclick="handleNavClick('savingsDue')">বকেয়া রিপোর্ট</button>
+                            <button type="button" class="btn btn-info btn-sm" onclick="handleNavClick('pendingPayments')">অপেক্ষমাণ জমা</button>
+                        </div>
+                    </div>
+                </div>
                 <div class="mt-4">
                     <label for="branchSmartMemberSearch" class="block text-sm font-semibold mb-2">সদস্য স্মার্ট সার্চ</label>
                     <input id="branchSmartMemberSearch" class="form-input" type="search" autocomplete="off" placeholder="নাম, সদস্য আইডি, মোবাইল বা রেফার কোড লিখুন..." oninput="renderBranchSmartMemberSearch()">
@@ -2684,6 +2698,43 @@ async function loadBranchSmartOverview(force = false) {
         setText('branchDueAmount', formatAmountWithText(dueTotal));
         setText('branchDueMembers', dueRows.length.toLocaleString('en-BD') + ' জন');
         setText('branchAdvanceCollection', formatAmountWithText(advanceTotal));
+
+        // Six-month collection trend from approved payment submission dates.
+        const trend = [];
+        for (let back = 5; back >= 0; back--) {
+            const d = new Date(now.getFullYear(), now.getMonth() - back, 1);
+            const total = amount(approved.filter(p => {
+                if (!p.submitted_at) return false;
+                const pd = new Date(p.submitted_at);
+                return !Number.isNaN(pd.getTime()) && pd.getFullYear() === d.getFullYear() && pd.getMonth() === d.getMonth();
+            }));
+            trend.push({ label: d.toLocaleDateString('bn-BD', { month: 'short' }), total });
+        }
+        const maxTrend = Math.max(1, ...trend.map(x => x.total));
+        const trendRoot = document.getElementById('branchCollectionTrend');
+        if (trendRoot) trendRoot.innerHTML = trend.map(x =>
+            '<div class="flex items-center gap-2 mb-2"><span class="text-xs w-10" style="color:var(--text-secondary);">' + dueEscape(x.label) +
+            '</span><div class="flex-1 rounded-full overflow-hidden" style="height:9px;background:var(--bg-secondary);"><div style="height:9px;width:' +
+            Math.max(1, (x.total / maxTrend) * 100) + '%;background:linear-gradient(90deg,#10b981,#059669);border-radius:99px;"></div></div><span class="text-xs font-semibold" style="min-width:90px;text-align:right;">' +
+            dueEscape(formatAmountWithText(x.total)) + '</span></div>'
+        ).join('');
+
+        const ageBuckets = [
+            { label: '১ মাস বকেয়া', count: dueRows.filter(r => r.due_count === 1).length },
+            { label: '২–৩ মাস বকেয়া', count: dueRows.filter(r => r.due_count >= 2 && r.due_count <= 3).length },
+            { label: '৪–৬ মাস বকেয়া', count: dueRows.filter(r => r.due_count >= 4 && r.due_count <= 6).length },
+            { label: '৬ মাসের বেশি', count: dueRows.filter(r => r.due_count > 6).length }
+        ];
+        const alertsRoot = document.getElementById('branchSmartActionAlerts');
+        if (alertsRoot) {
+            const alerts = [];
+            if (pending.length) alerts.push('<li><strong>' + pending.length.toLocaleString('bn-BD') + 'টি</strong> জমা অনুমোদনের অপেক্ষায় আছে।</li>');
+            if (dueRows.length) alerts.push('<li><strong>' + dueRows.length.toLocaleString('bn-BD') + ' জন</strong> সদস্যের মাসিক সঞ্চয় বকেয়া রয়েছে।</li>');
+            ageBuckets.filter(x => x.count > 0).forEach(x => alerts.push('<li>' + dueEscape(x.label) + ': <strong>' + x.count.toLocaleString('bn-BD') + ' জন</strong></li>'));
+            alertsRoot.innerHTML = alerts.length ? '<ul class="list-disc pl-5 space-y-1 text-xs">' + alerts.join('') + '</ul>' :
+                '<p class="text-xs" style="color:var(--success);">এই মুহূর্তে কোনো বকেয়া বা অপেক্ষমাণ জমা পাওয়া যায়নি।</p>';
+        }
+
         setText('branchSmartOverviewUpdated', 'সর্বশেষ আপডেট: ' + now.toLocaleString('bn-BD') + ' · শুধু এই শাখার সদস্যদের তথ্য · কোনো লেনদেন পরিবর্তন করা হয়নি');
         branchSmartLastLoadedAt = Date.now();
     } catch (error) {
