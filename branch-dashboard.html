@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Noto+Sans+Bengali:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="assets/js/loan-calc.js"></script>
     
     <style>
 /* ============================================================
@@ -4019,7 +4020,82 @@ async function loadSavingsDue() {
     }
 }
 
-function loadLoanReport() { loadReports(); }
+async function loadLoanReport() {
+    await loadReports();
+    await loadBranchLoanDuesSmart();
+}
+
+let branchLoanDueRows = [];
+function renderBranchLoanDuesSmart() {
+    const root=document.getElementById('loanReportContent');if(!root)return;
+    const activeId=document.activeElement?.id,caret=activeId==='branchLoanDueSearch'?document.activeElement.selectionStart:null;
+    const search=(document.getElementById('branchLoanDueSearch')?.value||'').trim().toLowerCase();
+    const year=document.getElementById('branchLoanDueYear')?.value||'all';
+    const month=document.getElementById('branchLoanDueMonth')?.value||'all';
+    const sort=document.getElementById('branchLoanDueSort')?.value||'desc';
+    const rows=branchLoanDueRows.map(r=>({...r,installments:r.installments.filter(x=>(year==='all'||String(x.year)===year)&&(month==='all'||String(x.month)===month))}))
+        .map(r=>({...r,due_count:r.installments.length,due_amount:r.installments.reduce((s,x)=>s+x.total_amount,0)}))
+        .filter(r=>r.due_count&&[r.member_name,r.member_id,r.mobile,r.loan_no].some(v=>String(v||'').toLowerCase().includes(search)));
+    rows.sort((a,b)=>sort==='asc'?a.due_amount-b.due_amount:b.due_amount-a.due_amount);
+    const total=rows.reduce((s,r)=>s+r.due_amount,0),count=rows.reduce((s,r)=>s+r.due_count,0);
+    const money=n=>Number(n||0).toLocaleString('en-BD',{maximumFractionDigits:2});
+    const years=[...new Set(branchLoanDueRows.flatMap(r=>r.installments.map(x=>x.year)))].sort((a,b)=>b-a);
+    root.innerHTML=`
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+            <div class="p-3 rounded-xl" style="background:var(--bg-secondary);"><div class="text-xs">বকেয়া লোন</div><div class="text-xl font-bold">${rows.length}</div></div>
+            <div class="p-3 rounded-xl" style="background:var(--bg-secondary);"><div class="text-xs">বকেয়া কিস্তি</div><div class="text-xl font-bold">${count}</div></div>
+            <div class="p-3 rounded-xl" style="background:var(--bg-secondary);"><div class="text-xs">মোট বকেয়া</div><div class="text-xl font-bold" style="color:var(--danger);">৳ ${money(total)}</div></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mb-3">
+            <input id="branchLoanDueSearch" type="search" value="${dueEscape(search)}" oninput="renderBranchLoanDuesSmart()" placeholder="নাম / সদস্য আইডি / মোবাইল / লোন নম্বর" class="form-control">
+            <select id="branchLoanDueYear" onchange="renderBranchLoanDuesSmart()" class="form-control"><option value="all">সকল বছর</option>${years.map(y=>'<option value="'+y+'" '+(String(y)===year?'selected':'')+'>'+y+'</option>').join('')}</select>
+            <select id="branchLoanDueMonth" onchange="renderBranchLoanDuesSmart()" class="form-control"><option value="all">সকল মাস</option>${Array.from({length:12},(_,i)=>'<option value="'+i+'" '+(String(i)===month?'selected':'')+'>'+dueBnMonth(i)+'</option>').join('')}</select>
+            <select id="branchLoanDueSort" onchange="renderBranchLoanDuesSmart()" class="form-control"><option value="desc" ${sort==='desc'?'selected':''}>সর্বোচ্চ বকেয়া আগে</option><option value="asc" ${sort==='asc'?'selected':''}>সর্বনিম্ন বকেয়া আগে</option></select>
+        </div>
+        <div class="flex gap-2 mb-3"><button class="btn btn-success btn-sm" onclick="exportBranchLoanDueCSV()">Excel / CSV</button><button class="btn btn-secondary btn-sm" onclick="printBranchLoanDue()">প্রিন্ট</button></div>
+        <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr><th>সদস্য</th><th>লোন</th><th>কিস্তি</th><th>তারিখ</th><th>কিস্তির টাকা</th><th>বিলম্ব ফি</th><th>মোট বকেয়া</th></tr></thead><tbody>
+        ${rows.length?rows.flatMap(r=>r.installments.map(x=>'<tr class="border-t"><td class="p-2">'+dueEscape(r.member_name)+'<div class="text-xs">'+dueEscape(r.member_id)+' · '+dueEscape(r.mobile)+'</div></td><td class="p-2">'+dueEscape(r.loan_no)+'</td><td class="p-2">#'+x.no+'</td><td class="p-2">'+x.date+'</td><td class="p-2 text-right">৳ '+money(x.emi)+'</td><td class="p-2 text-right">৳ '+money(x.late_fee)+'</td><td class="p-2 text-right font-bold" style="color:var(--danger);">৳ '+money(x.total_amount)+'</td></tr>')).join(''):'<tr><td colspan="7" class="text-center p-6">এই ফিল্টারে কোনো বকেয়া কিস্তি নেই।</td></tr>'}
+        </tbody></table></div>`;
+    window.currentBranchLoanDueView=rows;
+    if(activeId==='branchLoanDueSearch'){const el=document.getElementById('branchLoanDueSearch');if(el){el.focus();if(caret!==null)el.setSelectionRange(caret,caret);}}
+}
+async function loadBranchLoanDuesSmart() {
+    const root=document.getElementById('loanReportContent');if(!root||!supabaseClient||!BRANCH_ID)return;
+    if(typeof LoanCalc==='undefined'){root.innerHTML='<div class="text-red-500 p-4">LoanCalc লোড হয়নি; কিস্তির বকেয়া হিসাব দেখানো যাচ্ছে না।</div>';return;}
+    root.innerHTML='<div class="text-center py-5"><div class="loading-spinner"></div><p>লোনের কিস্তি যাচাই হচ্ছে...</p></div>';
+    try{
+        const lr=await safeQuery(supabaseClient.from('loan_applications').select('id,member_id,member_name,application_no,amount,emi_amount,installment_count,duration_months,installment_type,approved_at,status,late_fee_percent,grace_period_days').eq('branch_id',BRANCH_ID).eq('status','approved'),'branch-loan-due');
+        const loans=lr.data||[],ids=loans.map(l=>l.id),payments=[];
+        for(let i=0;i<ids.length;i+=200){const pr=await safeQuery(supabaseClient.from('loan_payments').select('*').in('loan_id',ids.slice(i,i+200)),'branch-loan-due-payments');payments.push(...(pr.data||[]));}
+        const mids=[...new Set(loans.map(l=>l.member_id).filter(Boolean))],members=[];
+        for(let i=0;i<mids.length;i+=200){const mr=await safeQuery(supabaseClient.from('members').select('member_id,full_name,mobile').in('member_id',mids.slice(i,i+200)),'branch-loan-due-members');members.push(...(mr.data||[]));}
+        const mm=Object.fromEntries(members.map(m=>[m.member_id,m])),pm={};payments.forEach(p=>{(pm[p.loan_id]??=[]).push(p);});
+        const today=new Date();today.setHours(0,0,0,0);branchLoanDueRows=[];
+        loans.forEach(loan=>{
+            const count=Number(loan.installment_count)||Number(loan.duration_months)||12,emi=Number(loan.emi_amount)||0,start=loan.approved_at?new Date(loan.approved_at):null;
+            if(!count||!emi||!start||Number.isNaN(start.getTime()))return;
+            const map=Object.fromEntries((pm[loan.id]||[]).map(p=>[Number(p.installment_no),p])),type=loan.installment_type||'monthly',latePercent=Number(loan.late_fee_percent)||2,grace=Number(loan.grace_period_days)||5,installments=[];
+            for(let no=1;no<=count;no++){
+                const due=LoanCalc.getDueDate(start,no,type);due.setHours(0,0,0,0);const p=map[no]||null,status=p?.status||'pending';
+                if(due>today||status==='approved'||status==='paid'||p?.installment_waived===true||status==='pending_verification')continue;
+                const late=p?.late_fee_locked===true?Number(p.late_fee)||0:LoanCalc.calculateLateFee(emi,latePercent,due,grace,p?.late_fee_waived||0);
+                installments.push({no,date:due.toLocaleDateString('en-CA'),year:due.getFullYear(),month:due.getMonth(),emi,late_fee:late,total_amount:Math.round((emi+late)*100)/100});
+            }
+            if(installments.length){const m=mm[loan.member_id]||{};branchLoanDueRows.push({loan_no:loan.application_no||String(loan.id),member_id:loan.member_id,member_name:m.full_name||loan.member_name||'অজানা',mobile:m.mobile||'',installments});}
+        });
+        renderBranchLoanDuesSmart();
+    }catch(e){console.error('Branch loan due error:',e);root.innerHTML='<div class="text-red-500 p-4">লোন বকেয়া লোড করা যায়নি: '+dueEscape(e.message||'অজানা ত্রুটি')+'</div>';}
+}
+function exportBranchLoanDueCSV(){
+    const rows=window.currentBranchLoanDueView||[],q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+    const data=[['সদস্য','আইডি','মোবাইল','লোন','কিস্তি','তারিখ','মূল কিস্তি','বিলম্ব ফি','মোট'],...rows.flatMap(r=>r.installments.map(x=>[r.member_name,r.member_id,r.mobile,r.loan_no,x.no,x.date,x.emi,x.late_fee,x.total_amount]))];
+    const blob=new Blob(['\\uFEFF'+data.map(row=>row.map(q).join(',')).join('\\r\\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TUKNBD-branch-loan-due.csv';a.click();URL.revokeObjectURL(url);
+}
+function printBranchLoanDue(){
+    const rows=window.currentBranchLoanDueView||[],body=rows.flatMap(r=>r.installments.map(x=>'<tr><td>'+dueEscape(r.member_name)+'</td><td>'+dueEscape(r.member_id)+'</td><td>'+dueEscape(r.loan_no)+'</td><td>'+x.no+'</td><td>'+x.date+'</td><td>'+x.total_amount.toFixed(2)+'</td></tr>')).join('');
+    const w=window.open('','_blank');if(!w){showToast('পপ-আপ অনুমতি দিন','warning');return;}
+    w.document.write('<html><head><meta charset="utf-8"><title>লোন বকেয়া</title><style>body{font-family:Arial;padding:20px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #999;padding:7px}</style></head><body><h2>TUKNBD — শাখার লোন বকেয়া</h2><table><tr><th>সদস্য</th><th>আইডি</th><th>লোন</th><th>কিস্তি</th><th>তারিখ</th><th>বকেয়া</th></tr>'+body+'</table></body></html>');w.document.close();w.print();
+}
 function loadLoanCollection() { loadLoans(); }
 function loadRejectedPayments() { loadPayments(); }
 function loadAllTransactions() { loadPayments(); }
