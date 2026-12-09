@@ -5019,11 +5019,14 @@ body.dark-mode .all-clear-box p {
             <div class="card-header no-print">
                 <h3><i class="fas fa-exclamation-triangle mr-2 text-red-600"></i>⚠️ সঞ্চয় বকেয়া রিপোর্ট</h3>
                 <div class="flex gap-2 flex-wrap items-center">
-                    <input type="date" id="dueFromDate" class="w-32">
-                    <span class="text-gray-400 text-sm">থেকে</span>
-                    <input type="date" id="dueToDate" class="w-32">
-                    <button onclick="loadSavingsDueReport()" class="btn btn-info btn-sm"><i class="fas fa-filter"></i> ফিল্টার</button>
-                    <button onclick="resetDueFilters()" class="btn btn-warning btn-sm"><i class="fas fa-undo"></i></button>
+                    <input type="search" id="dueSmartSearch" oninput="renderSmartDueReport()" placeholder="নাম / সদস্য আইডি / মোবাইল / রেফারেল কোড" class="border rounded-lg px-3 py-2 text-sm min-w-56">
+                    <select id="dueSmartYear" onchange="renderSmartDueReport()" class="border rounded-lg px-3 py-2 text-sm"><option value="all">সকল বছর</option></select>
+                    <select id="dueSmartMonth" onchange="renderSmartDueReport()" class="border rounded-lg px-3 py-2 text-sm">
+                        <option value="all">সকল মাস</option><option value="0">জানুয়ারি</option><option value="1">ফেব্রুয়ারি</option><option value="2">মার্চ</option><option value="3">এপ্রিল</option><option value="4">মে</option><option value="5">জুন</option><option value="6">জুলাই</option><option value="7">আগস্ট</option><option value="8">সেপ্টেম্বর</option><option value="9">অক্টোবর</option><option value="10">নভেম্বর</option><option value="11">ডিসেম্বর</option>
+                    </select>
+                    <select id="dueSmartSort" onchange="renderSmartDueReport()" class="border rounded-lg px-3 py-2 text-sm"><option value="desc">সর্বোচ্চ বকেয়া আগে</option><option value="asc">সর্বনিম্ন বকেয়া আগে</option></select>
+                    <button onclick="loadSavingsDueReport()" class="btn btn-info btn-sm"><i class="fas fa-sync"></i> রিফ্রেশ</button>
+                    <button onclick="resetDueFilters()" class="btn btn-warning btn-sm"><i class="fas fa-undo"></i> রিসেট</button>
                     <button onclick="window.print()" class="btn btn-purple btn-sm"><i class="fas fa-print"></i> প্রিন্ট</button>
                     <button onclick="exportDueExcel()" class="btn btn-success btn-sm"><i class="fas fa-file-excel"></i> এক্সেল</button>
                 </div>
@@ -16528,135 +16531,71 @@ console.log('✅ ঋণ আদায় রিপোর্ট সিস্টে
     // ============================================================
     // ===== SAVINGS DUE REPORT =====
     // ============================================================
-    async function loadSavingsDueReport() {
-        const fromDate = document.getElementById('dueFromDate').value;
-        const toDate = document.getElementById('dueToDate').value;
-        const container = document.getElementById('dueTableContainer');
-        if (!container) return;
-        container.innerHTML = '<div class="text-center py-8"><div class="loading-spinner"></div><p class="text-gray-500 mt-2">ডেটা লোড হচ্ছে...</p></div>';
-        const client = initSupabaseClient();
-        if (!client) { container.innerHTML = '<div class="text-red-500 p-4 text-center">❌ সংযোগ সমস্যা!</div>'; return; }
-        try {
-            let membersQuery = client.from('members')
-                .select('member_id, full_name, mobile, balance, monthly_savings, status, created_at')
-                .in('status', ['active', 'approved']);
-            const { data: members } = await membersQuery;
-            if (!members || members.length === 0) {
-                container.innerHTML = '<div class="text-center text-gray-500 py-12"><i class="fas fa-users text-4xl block mb-3 text-gray-300"></i><p>কোনো সক্রিয় সদস্য নেই</p></div>';
-                return;
-            }
-            const { data: allPayments } = await client
-                .from('payments')
-                .select('member_id, amount, submitted_at')
-                .eq('status', 'approved');
-            const paymentMap = {};
-            if (allPayments) {
-                allPayments.forEach(p => {
-                    if (!paymentMap[p.member_id]) paymentMap[p.member_id] = [];
-                    paymentMap[p.member_id].push(p.amount || 0);
-                });
-            }
-            const dueList = [];
-            const today = new Date();
-            const todayMonth = today.getMonth();
-            const todayYear = today.getFullYear();
-            for (const member of members) {
-                const monthlySavings = member.monthly_savings || 500;
-                const joinDate = new Date(member.created_at);
-                const joinMonth = joinDate.getMonth();
-                const joinYear = joinDate.getFullYear();
-                let totalMonths = 0;
-                if (joinYear < todayYear) {
-                    totalMonths = (todayYear - joinYear) * 12 + (todayMonth - joinMonth) + 1;
-                } else if (joinYear === todayYear) {
-                    totalMonths = todayMonth - joinMonth + 1;
-                } else {
-                    totalMonths = 0;
-                }
-                if (totalMonths < 0) totalMonths = 0;
-                const expectedTotal = totalMonths * monthlySavings;
-                const memberPayments = paymentMap[member.member_id] || [];
-                const totalPaid = memberPayments.reduce((sum, amt) => sum + amt, 0);
-                const dueAmount = expectedTotal - totalPaid;
-                if (dueAmount > 0) {
-                    dueList.push({
-                        member_id: member.member_id,
-                        member_name: member.full_name || 'অজানা',
-                        mobile: member.mobile || '-',
-                        monthly_savings: monthlySavings,
-                        expected_total: expectedTotal,
-                        paid_total: totalPaid,
-                        due_amount: dueAmount,
-                        due_months: Math.ceil(dueAmount / monthlySavings),
-                        balance: member.balance || 0,
-                        total_months: totalMonths,
-                        join_date: member.created_at
-                    });
-                }
-            }
-            const totalDueMembers = dueList.length;
-            const totalDueAmount = dueList.reduce((s, d) => s + d.due_amount, 0);
-            const avgDue = totalDueMembers > 0 ? totalDueAmount / totalDueMembers : 0;
-            const noDueCount = members.length - totalDueMembers;
-            document.getElementById('dueTotalMembers').innerHTML = totalDueMembers + ' জন';
-            document.getElementById('dueTotalAmount').innerHTML = formatAmountWithText(totalDueAmount);
-            document.getElementById('dueAvgAmount').innerHTML = formatAmountWithText(avgDue);
-            document.getElementById('dueNoDue').innerHTML = noDueCount + ' জন';
-            if (totalDueMembers === 0) {
-                container.innerHTML = `<div class="text-center text-green-500 py-12"><i class="fas fa-check-circle text-5xl block mb-3"></i><p class="text-lg font-bold">🎉 সব সদস্যের সঞ্চয় বকেয়া নেই!</p><p class="text-sm text-gray-500 mt-2">সকল সদস্য তাদের সঞ্চয় সময়মতো পরিশোধ করেছে।</p></div>`;
-                return;
-            }
-            dueList.sort((a, b) => b.due_amount - a.due_amount);
-            let html = `<div class="overflow-x-auto"><table class="data-table" style="width:100%; border-collapse:collapse; font-size:13px;"><thead><tr style="background:#f8fafc; border-bottom:2px solid #e5e7eb;"><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">সদস্য</th><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">আইডি</th><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">মোবাইল</th><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">মাসিক সঞ্চয়</th><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">প্রত্যাশিত</th><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">পরিশোধিত</th><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">বকেয়া</th><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">বকেয়া মাস</th><th style="padding:10px 14px; text-align:left; font-weight:600; color:#1f2937;">স্ট্যাটাস</th></tr></thead><tbody>`;
-            dueList.forEach(d => {
-                let statusClass = '', statusText = '';
-                if (d.due_amount > 5000) { statusClass = 'due-high-bg'; statusText = '⚠️ বেশি'; }
-                else if (d.due_amount > 1000) { statusClass = 'due-medium-bg'; statusText = '⚠️ মধ্যম'; }
-                else { statusClass = 'due-low-bg'; statusText = 'ℹ️ কম'; }
-                html += `<tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:10px 14px; font-weight:500; color:#1f2937; cursor:pointer;" onclick="showDueMemberInvoice('${d.member_id}')" class="hover:text-emerald-600 hover:underline">${d.member_name}</td><td style="padding:10px 14px; font-size:12px; color:#6b7280;">${d.member_id}</td><td style="padding:10px 14px; font-size:12px; color:#6b7280;">${d.mobile}</td><td style="padding:10px 14px; font-weight:600; color:#059669; text-align:left;">${formatAmountWithText(d.monthly_savings)}</td><td style="padding:10px 14px; color:#2563eb; text-align:left;">${formatAmountWithText(d.expected_total)}</td><td style="padding:10px 14px; color:#059669; text-align:left;">${formatAmountWithText(d.paid_total)}</td><td style="padding:10px 14px; font-weight:700; color:${d.due_amount > 5000 ? '#dc2626' : d.due_amount > 1000 ? '#f59e0b' : '#059669'}; text-align:left;">${formatAmountWithText(d.due_amount)}</td><td style="padding:10px 14px; text-align:center; font-weight:600; color:#dc2626;">${d.due_months} মাস</td><td style="padding:10px 14px;"><span class="due-badge ${statusClass}" style="padding:2px 10px; border-radius:12px; font-size:10px; font-weight:600;">${statusText}</span></td></tr>`;
-            });
-            html += `<tr style="font-weight:700; background:#f3f4f6; border-top:2px solid #059669;"><td colspan="3" style="padding:10px 14px; text-align:left;">📊 মোট</td><td style="padding:10px 14px; text-align:left;">-</td><td style="padding:10px 14px; text-align:left;">-</td><td style="padding:10px 14px; text-align:left;">-</td><td style="padding:10px 14px; text-align:left; color:#dc2626; font-weight:700;">${formatAmountWithText(totalDueAmount)}</td><td colspan="2" style="padding:10px 14px;"></td></tr>`;
-            html += `</tbody></table></div>`;
-            let cardHtml = `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-4 no-print"><div class="col-span-full"><h5 class="font-bold text-gray-700 mb-2"><i class="fas fa-id-card text-emerald-600 mr-2"></i>সদস্য কার্ড ভিউ (সর্বোচ্চ ৯ জন) - নামের উপর ক্লিক করুন</h5></div>`;
-            dueList.slice(0, 9).forEach(d => {
-                const iconColor = d.due_amount > 5000 ? 'bg-red-100 text-red-600' : d.due_amount > 1000 ? 'bg-amber-100 text-amber-600' : 'bg-green-100 text-green-600';
-                cardHtml += `<div class="due-card" style="background:white; border-radius:12px; padding:14px 18px; border:1px solid #e5e7eb; display:flex; align-items:center; gap:14px;"><div class="icon-circle ${iconColor}" style="width:42px; height:42px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:18px; flex-shrink:0;"><i class="fas fa-user"></i></div><div style="flex:1;"><div class="due-name" style="font-weight:600; color:#1f2937; font-size:14px; cursor:pointer;" onclick="showDueMemberInvoice('${d.member_id}')">${d.member_name}</div><div style="font-size:11px; color:#6b7280;">${d.member_id}</div><div style="font-weight:700; font-size:18px; color:${d.due_amount > 5000 ? '#dc2626' : d.due_amount > 1000 ? '#f59e0b' : '#059669'};">${formatAmountWithText(d.due_amount)}</div></div><div style="text-align:right;"><span class="due-badge ${d.due_amount > 5000 ? 'due-high-bg' : d.due_amount > 1000 ? 'due-medium-bg' : 'due-low-bg'}" style="padding:2px 10px; border-radius:12px; font-size:10px; font-weight:600; ${d.due_amount > 5000 ? 'background:#fee2e2; color:#991b1b;' : d.due_amount > 1000 ? 'background:#fef3c7; color:#92400e;' : 'background:#d1fae5; color:#065f46;'}">${d.due_months} মাস</span></div></div>`;
-            });
-            cardHtml += `</div>`;
-            container.innerHTML = html + cardHtml;
-        } catch(e) {
-            console.error('Due report error:', e);
-            container.innerHTML = `<div class="text-red-500 p-4 text-center"><i class="fas fa-exclamation-circle text-3xl block mb-2"></i><p>❌ রিপোর্ট লোড করতে সমস্যা!</p><p class="text-sm text-gray-400 mt-2">${e.message || 'অজানা ত্রুটি'}</p><button onclick="loadSavingsDueReport()" class="btn btn-info btn-sm mt-3">পুনরায় চেষ্টা করুন</button></div>`;
-        }
+    // Smart savings due report: approved monthly payments only.
+    let smartSavingsDueMembers = [], smartSavingsDueRows = [];
+    function smartDueMonthIndex(v) {
+        const x=String(v||'').trim().toLowerCase();
+        const a={'জানুয়ারি':0,'জানুয়ারি':0,'january':0,'jan':0,'1':0,'ফেব্রুয়ারি':1,'ফেব্রুয়ারি':1,'february':1,'feb':1,'2':1,'মার্চ':2,'march':2,'mar':2,'3':2,'এপ্রিল':3,'april':3,'apr':3,'4':3,'মে':4,'may':4,'5':4,'জুন':5,'june':5,'jun':5,'6':5,'জুলাই':6,'july':6,'jul':6,'7':7,'আগস্ট':7,'অগাস্ট':7,'august':7,'aug':7,'8':7,'সেপ্টেম্বর':8,'september':8,'sep':8,'9':9,'অক্টোবর':9,'october':9,'oct':9,'10':9,'নভেম্বর':10,'november':10,'nov':10,'11':10,'ডিসেম্বর':11,'december':11,'dec':11,'12':11};
+        return Object.prototype.hasOwnProperty.call(a,x)?a[x]:-1;
     }
-
-    function resetDueFilters() {
-        document.getElementById('dueFromDate').value = '';
-        document.getElementById('dueToDate').value = '';
-        loadSavingsDueReport();
-    }
-
-    function exportDueExcel() {
-        const table = document.querySelector('#dueTableContainer table');
-        if (!table) { showToast('কোনো ডেটা নেই!', 'error'); return; }
-        let csv = "সদস্য,আইডি,মোবাইল,মাসিক সঞ্চয়,প্রত্যাশিত,পরিশোধিত,বকেয়া,বকেয়া মাস,স্ট্যাটাস\n";
-        const rows = table.querySelectorAll('tbody tr');
-        rows.forEach(row => {
-            const cells = row.querySelectorAll('td');
-            if (cells.length >= 9) {
-                csv += `"${cells[0]?.textContent.trim() || ''}","${cells[1]?.textContent.trim() || ''}","${cells[2]?.textContent.trim() || ''}","${cells[3]?.textContent.trim() || ''}","${cells[4]?.textContent.trim() || ''}","${cells[5]?.textContent.trim() || ''}","${cells[6]?.textContent.trim() || ''}","${cells[7]?.textContent.trim() || ''}","${cells[8]?.textContent.trim() || ''}"\n`;
+    function smartDueMonthName(i){return ['জানুয়ারি','ফেব্রুয়ারি','মার্চ','এপ্রিল','মে','জুন','জুলাই','আগস্ট','সেপ্টেম্বর','অক্টোবর','নভেম্বর','ডিসেম্বর'][i];}
+    function smartDueEscape(v){return String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
+    function calculateSmartSavingsDue(members,payments){
+        const now=new Date(),cy=now.getFullYear(),cm=now.getMonth(),paid=new Set();
+        (payments||[]).filter(p=>p.status==='approved').forEach(p=>{const mi=smartDueMonthIndex(p.month),yr=Number(String(p.year||'').trim());if(mi>=0&&yr>0)paid.add(p.member_id+'|'+yr+'|'+mi);});
+        const out=[];
+        (members||[]).forEach(m=>{
+            if(String(m.status||'').toLowerCase()!=='active'||String(m.member_type||'').toLowerCase().trim()!=='regular')return;
+            const amount=Number(m.monthly_due??m.monthly_savings??0),sv=m.approved_at||m.join_date||m.created_at;
+            if(!(amount>0)||!sv)return;
+            const d=new Date(sv);if(Number.isNaN(d.getTime()))return;
+            const sy=d.getFullYear(),sm=d.getMonth(),term=Number(m.member_term||12),end=new Date(sy+(term>0?term:12),sm,1),periods=[];
+            let y=sy,mo=sm;
+            while((y<cy||(y===cy&&mo<=cm))&&new Date(y,mo,1)<end&&periods.length<240){
+                if(!paid.has(m.member_id+'|'+y+'|'+mo))periods.push({year:y,month:mo,label:smartDueMonthName(mo)+' '+y});
+                if(++mo>11){mo=0;y++;}
             }
+            if(periods.length)out.push({member_id:m.member_id,name:m.full_name||'অজানা',mobile:m.mobile||'',refer_code:m.refer_code||m.referral_code||'',amount,periods,due_months:periods.length,due_amount:periods.length*amount});
         });
-        const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `savings_due_report_${new Date().toISOString().slice(0,10)}.csv`;
-        a.click();
-        showToast('✅ রিপোর্ট এক্সপোর্ট সম্পূর্ণ!');
+        return out;
+    }
+    function renderSmartDueReport(){
+        const box=document.getElementById('dueTableContainer');if(!box)return;
+        const search=(document.getElementById('dueSmartSearch')?.value||'').trim().toLowerCase(),year=document.getElementById('dueSmartYear')?.value||'all',month=document.getElementById('dueSmartMonth')?.value||'all',sort=document.getElementById('dueSmartSort')?.value||'desc';
+        const rows=smartSavingsDueRows.map(r=>{const periods=r.periods.filter(p=>(year==='all'||String(p.year)===year)&&(month==='all'||String(p.month)===month));return {...r,periods,due_months:periods.length,due_amount:periods.length*r.amount};})
+            .filter(r=>r.due_months&&[r.name,r.member_id,r.mobile,r.refer_code].some(v=>String(v||'').toLowerCase().includes(search)));
+        rows.sort((a,b)=>sort==='asc'?a.due_amount-b.due_amount:b.due_amount-a.due_amount);
+        const total=rows.reduce((s,r)=>s+r.due_amount,0),eligible=smartSavingsDueMembers.filter(m=>m.status==='active'&&m.member_type==='regular').length;
+        document.getElementById('dueTotalMembers').textContent=rows.length+' জন';document.getElementById('dueTotalAmount').textContent=formatAmountWithText(total);document.getElementById('dueAvgAmount').textContent=formatAmountWithText(rows.length?total/rows.length:0);document.getElementById('dueNoDue').textContent=Math.max(0,eligible-rows.length)+' জন';
+        const ys=[...new Set(smartSavingsDueRows.flatMap(r=>r.periods.map(p=>p.year)))].sort((a,b)=>b-a),sel=document.getElementById('dueSmartYear'),old=sel.value;sel.innerHTML='<option value="all">সকল বছর</option>'+ys.map(y=>'<option value="'+y+'">'+y+'</option>').join('');sel.value=ys.includes(Number(old))?old:'all';
+        window.currentSmartDueView=rows;
+        if(!rows.length){box.innerHTML='<div class="text-center text-gray-500 py-12">এই ফিল্টারে কোনো বকেয়া পাওয়া যায়নি।</div>';return;}
+        let h='<div class="mb-2 text-sm text-gray-500">ফলাফল: '+rows.length+' জন</div><div class="overflow-x-auto"><table class="data-table" style="width:100%;border-collapse:collapse"><thead><tr><th>সদস্য</th><th>আইডি</th><th>মোবাইল</th><th>বকেয়া মাস</th><th>মাসিক জমা</th><th>মোট বকেয়া</th><th>বিস্তারিত</th></tr></thead><tbody>';
+        rows.forEach((r,i)=>{h+='<tr><td>'+smartDueEscape(r.name)+'</td><td>'+smartDueEscape(r.member_id)+'</td><td>'+smartDueEscape(r.mobile)+'</td><td>'+r.due_months+'</td><td>'+formatAmountWithText(r.amount)+'</td><td style="font-weight:bold;color:#dc2626">'+formatAmountWithText(r.due_amount)+'</td><td><button class="btn btn-info btn-sm" onclick="showSmartDueDetails('+i+')">দেখুন</button></td></tr>';});
+        box.innerHTML=h+'</tbody><tfoot><tr><th colspan="5">মোট</th><th>'+formatAmountWithText(total)+'</th><th></th></tr></tfoot></table></div>';
+    }
+    function showSmartDueDetails(i){const r=(window.currentSmartDueView||[])[i];if(r)alert('সদস্য: '+r.name+'\nআইডি: '+r.member_id+'\nবকেয়া মাস: '+r.periods.map(p=>p.label).join('、 ')+'\nমোট বকেয়া: ৳ '+r.due_amount.toFixed(2));}
+    async function loadSavingsDueReport(){
+        const box=document.getElementById('dueTableContainer');if(!box)return;box.innerHTML='<div class="text-center py-8">বকেয়া হিসাব হচ্ছে...</div>';
+        const client=initSupabaseClient();if(!client){box.innerHTML='<div class="text-red-500 p-4">সংযোগ সমস্যা!</div>';return;}
+        try{
+            let q=client.from('members').select('member_id,full_name,mobile,balance,monthly_savings,monthly_due,status,member_type,member_term,approved_at,join_date,created_at,refer_code,referral_code,branch_id').in('status',['active','approved']);
+            const superUser=currentAdmin?.role==='super_admin'||currentAdmin?.role==='সুপার অ্যাডমিন'||currentAdmin?.role==='Super Admin';
+            if(!superUser&&currentAdmin?.branch_id)q=q.eq('branch_id',currentAdmin.branch_id);
+            const mr=await q.limit(10000);if(mr.error)throw mr.error;smartSavingsDueMembers=mr.data||[];
+            const ids=smartSavingsDueMembers.map(m=>m.member_id).filter(Boolean);let payments=[];
+            for(let i=0;i<ids.length;i+=200){const pr=await client.from('payments').select('member_id,month,year,status').in('member_id',ids.slice(i,i+200)).eq('status','approved').limit(10000);if(pr.error)throw pr.error;payments.push(...(pr.data||[]));}
+            smartSavingsDueRows=calculateSmartSavingsDue(smartSavingsDueMembers,payments);renderSmartDueReport();
+        }catch(e){console.error('Savings due report:',e);box.innerHTML='<div class="text-red-500 p-4">বকেয়া রিপোর্ট লোড করা যায়নি: '+smartDueEscape(e.message||'অজানা ত্রুটি')+'</div>';}
+    }
+    function resetDueFilters(){document.getElementById('dueSmartSearch').value='';document.getElementById('dueSmartYear').value='all';document.getElementById('dueSmartMonth').value='all';document.getElementById('dueSmartSort').value='desc';renderSmartDueReport();}
+    function exportDueExcel(){
+        const rows=window.currentSmartDueView||[];if(!rows.length){showToast('কোনো ডেটা নেই!','error');return;}
+        const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"',data=[['সদস্য','আইডি','মোবাইল','রেফারেল কোড','বকেয়া মাস','মাসিক জমা','বকেয়া মাসসমূহ','মোট বকেয়া'],...rows.map(r=>[r.name,r.member_id,r.mobile,r.refer_code,r.due_months,r.amount,r.periods.map(p=>p.label).join(', '),r.due_amount])];
+        const csv='\uFEFF'+data.map(row=>row.map(q).join(',')).join('\r\n'),blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TUKNBD-savings-due.csv';a.click();URL.revokeObjectURL(url);
     }
 
-// Store current invoice data for print/PDF
-window.currentDueInvoiceData = null;
+    window.currentDueInvoiceData = null;
 
 // ============================================================
 // 🎨 RENDER DUE INVOICE HTML — MUST BE ABOVE showDueMemberInvoice
