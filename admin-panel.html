@@ -16339,11 +16339,11 @@ async function loadLoanDuesSmartReport(){
         let q=client.from('loan_applications').select('id,member_id,member_name,application_no,amount,emi_amount,installment_count,duration_months,installment_type,approved_at,status,late_fee_percent,grace_period_days,branch_id').eq('status','approved');
         const superUser=currentAdmin?.role==='super_admin'||currentAdmin?.role==='সুপার অ্যাডমিন'||currentAdmin?.role==='Super Admin';
         if(!superUser&&currentAdmin?.branch_id)q=q.eq('branch_id',currentAdmin.branch_id);
-        const lr=await q.limit(10000);if(lr.error)throw lr.error;
-        const loans=lr.data||[],ids=loans.map(l=>l.id),loanPayments=[];
-        for(let i=0;i<ids.length;i+=200){const pr=await client.from('loan_payments').select('*').in('loan_id',ids.slice(i,i+200));if(pr.error)throw pr.error;loanPayments.push(...(pr.data||[]));}
+        const loans=[];for(let offset=0;;offset+=1000){const lr=await q.range(offset,offset+999);if(lr.error)throw lr.error;loans.push(...(lr.data||[]));if(!lr.data||lr.data.length<1000)break;}
+        const ids=loans.map(l=>l.id),loanPayments=[];
+        for(let i=0;i<ids.length;i+=200){const pq=client.from('loan_payments').select('*').in('loan_id',ids.slice(i,i+200));for(let offset=0;;offset+=1000){const pr=await pq.range(offset,offset+999);if(pr.error)throw pr.error;loanPayments.push(...(pr.data||[]));if(!pr.data||pr.data.length<1000)break;}}
         const memberIds=[...new Set(loans.map(l=>l.member_id).filter(Boolean))],members=[];
-        for(let i=0;i<memberIds.length;i+=200){const mr=await client.from('members').select('member_id,full_name,mobile').in('member_id',memberIds.slice(i,i+200));if(mr.error)throw mr.error;members.push(...(mr.data||[]));}
+        for(let i=0;i<memberIds.length;i+=200){const mq=client.from('members').select('member_id,full_name,mobile').in('member_id',memberIds.slice(i,i+200));for(let offset=0;;offset+=1000){const mr=await mq.range(offset,offset+999);if(mr.error)throw mr.error;members.push(...(mr.data||[]));if(!mr.data||mr.data.length<1000)break;}}
         const memberMap=Object.fromEntries(members.map(m=>[m.member_id,m]));
         const byLoan={};loanPayments.forEach(p=>{(byLoan[p.loan_id]??=[]).push(p);});
         const today=new Date();today.setHours(0,0,0,0);smartLoanDueRows=[];
@@ -16675,9 +16675,10 @@ console.log('✅ ঋণ আদায় রিপোর্ট সিস্টে
             let q=client.from('members').select('member_id,full_name,mobile,balance,monthly_savings,monthly_due,status,member_type,member_term,approved_at,join_date,created_at,refer_code,referral_code,branch_id').in('status',['active','approved']);
             const superUser=currentAdmin?.role==='super_admin'||currentAdmin?.role==='সুপার অ্যাডমিন'||currentAdmin?.role==='Super Admin';
             if(!superUser&&currentAdmin?.branch_id)q=q.eq('branch_id',currentAdmin.branch_id);
-            const mr=await q.limit(10000);if(mr.error)throw mr.error;smartSavingsDueMembers=mr.data||[];
+            smartSavingsDueMembers=[];
+            for(let offset=0;;offset+=1000){const mr=await q.range(offset,offset+999);if(mr.error)throw mr.error;smartSavingsDueMembers.push(...(mr.data||[]));if(!mr.data||mr.data.length<1000)break;}
             const ids=smartSavingsDueMembers.map(m=>m.member_id).filter(Boolean);let payments=[];
-            for(let i=0;i<ids.length;i+=200){const pr=await client.from('payments').select('member_id,month,year,status').in('member_id',ids.slice(i,i+200)).eq('status','approved').limit(10000);if(pr.error)throw pr.error;payments.push(...(pr.data||[]));}
+            for(let i=0;i<ids.length;i+=200){const pq=client.from('payments').select('member_id,month,year,status').in('member_id',ids.slice(i,i+200)).eq('status','approved');for(let offset=0;;offset+=1000){const pr=await pq.range(offset,offset+999);if(pr.error)throw pr.error;payments.push(...(pr.data||[]));if(!pr.data||pr.data.length<1000)break;}}
             smartSavingsDueRows=calculateSmartSavingsDue(smartSavingsDueMembers,payments);renderSmartDueReport();
         }catch(e){console.error('Savings due report:',e);box.innerHTML='<div class="text-red-500 p-4">বকেয়া রিপোর্ট লোড করা যায়নি: '+smartDueEscape(e.message||'অজানা ত্রুটি')+'</div>';}
     }
