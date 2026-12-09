@@ -179,6 +179,84 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Member is not active" }, 403, cors);
   }
 
+  if (body.action === "update-profile") {
+    const requested = body.fields;
+    if (!requested || typeof requested !== "object" || Array.isArray(requested)) {
+      return jsonResponse({ error: "প্রোফাইল তথ্য সঠিক নয়" }, 400, cors);
+    }
+
+    const allowedFields = new Set([
+      "date_of_birth", "birth_certificate_no", "voter_id_no", "education",
+      "occupation", "email", "bkash_number", "nagad_number", "present_address",
+      "permanent_address", "nominee_name", "nominee_relation", "nominee_mobile",
+      "nominee_id_no", "nominee_address"
+    ]);
+    const entries = Object.entries(requested);
+    if (entries.length < 1 || entries.length > allowedFields.size ||
+        entries.some(([key, value]) => !allowedFields.has(key) ||
+          typeof value !== "string" || !value.trim() || value.trim().length > 500)) {
+      return jsonResponse({ error: "এক বা একাধিক প্রোফাইল ফিল্ড অবৈধ বা খালি" }, 400, cors);
+    }
+
+    const fields: Record<string, string> = {};
+    for (const [key, rawValue] of entries) fields[key] = (rawValue as string).trim();
+    if (fields.date_of_birth && !/^\\d{4}-\\d{2}-\\d{2}$/.test(fields.date_of_birth)) {
+      return jsonResponse({ error: "জন্মতারিখের ফরম্যাট সঠিক নয়" }, 400, cors);
+    }
+    if (fields.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(fields.email)) {
+      return jsonResponse({ error: "ইমেইল ঠিকানাটি সঠিক নয়" }, 400, cors);
+    }
+
+    const { data: currentProfile, error: profileReadError } = await adminClient
+      .from("members")
+      .select("*")
+      .eq("member_id", memberId)
+      .maybeSingle();
+
+    if (profileReadError || !currentProfile) {
+      console.error("Profile lookup failed:", profileReadError?.message || "Member missing");
+      return jsonResponse({ error: "সদস্যের প্রোফাইল পাওয়া যায়নি" }, 404, cors);
+    }
+
+    const locked = Array.isArray(currentProfile.profile_locked_fields)
+      ? currentProfile.profile_locked_fields : [];
+    const rejected: string[] = [];
+    for (const [field, value] of Object.entries(fields)) {
+      const oldValue = currentProfile[field];
+      if (locked.includes(field) || (oldValue !== null && oldValue !== undefined && String(oldValue).trim() !== "")) {
+        rejected.push(field);
+      }
+    }
+    if (rejected.length) {
+      return jsonResponse({
+        error: "কিছু তথ্য আগে থেকেই পূরণ বা লক করা আছে; সেগুলো পরিবর্তন করা যাবে না",
+        blocked_fields: rejected
+      }, 409, cors);
+    }
+
+    const { data: updatedProfile, error: profileUpdateError } = await adminClient
+      .from("members")
+      .update(fields)
+      .eq("member_id", memberId)
+      .select("member_id,full_name,date_of_birth,birth_certificate_no,voter_id_no,education,occupation,email,bkash_number,nagad_number,present_address,permanent_address,nominee_name,nominee_relation,nominee_mobile,nominee_id_no,nominee_address,profile_locked_fields,profile_updated,profile_updated_at")
+      .maybeSingle();
+
+    if (profileUpdateError) {
+      console.error("Profile update failed:", profileUpdateError.message);
+      return jsonResponse({ error: profileUpdateError.message || "প্রোফাইল সংরক্ষণ করা যায়নি" }, 400, cors);
+    }
+    if (!updatedProfile) return jsonResponse({ error: "কোনো তথ্য সংরক্ষণ হয়নি" }, 409, cors);
+
+    const notSaved = Object.entries(fields).filter(([field, value]) =>
+      String(updatedProfile[field] ?? "").trim() !== value
+    );
+    if (notSaved.length) {
+      return jsonResponse({ error: "ডেটাবেজে সব তথ্য সংরক্ষণ নিশ্চিত করা যায়নি" }, 409, cors);
+    }
+
+    return jsonResponse({ success: true, profile: updatedProfile }, 200, cors);
+  }
+
   if (body.action === "first-approved-deposit") {
     const { data, error } = await adminClient
       .from("payments")
