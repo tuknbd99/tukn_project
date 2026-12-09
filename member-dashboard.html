@@ -7251,28 +7251,29 @@ document.getElementById('addressForm')?.addEventListener('submit', async functio
             return;
         }
 
-        console.log('📤 নতুন প্রোফাইল ফিল্ড সংরক্ষণ:', Object.keys(updateData));
-        const { error: updateError } = await client
-            .from('members')
-            .update(updateData)
-            .eq('member_id', currentUser.id);
-        if (updateError) throw updateError;
+        console.log('📤 নিরাপদ Edge Function দিয়ে প্রোফাইল সংরক্ষণ:', Object.keys(updateData));
+        const savedSessionRaw = sessionStorage.getItem('tukn_logged_member') ||
+            localStorage.getItem('tukn_logged_member');
+        const savedSession = savedSessionRaw ? JSON.parse(savedSessionRaw) : null;
+        const memberToken = savedSession?.member_session_token || currentUser.member_session_token;
+        if (!memberToken) {
+            throw new Error('নিরাপদ সদস্য সেশন পাওয়া যায়নি। লগআউট করে পুনরায় লগইন করুন।');
+        }
 
-        // সফল বার্তা দেওয়ার আগে RPC দিয়ে DB-তে সত্যিই লেখা হয়েছে কি না যাচাই
-        const { data: verifyRows, error: verifyError } = await client.rpc('get_member_by_id', {
-            input_id: currentUser.id
+        const { data: updateResult, error: updateError } = await client.functions.invoke('member-session', {
+            body: { action: 'update-profile', fields: updateData },
+            headers: { 'x-member-session': memberToken }
         });
-        if (verifyError) throw verifyError;
-        const verified = Array.isArray(verifyRows)
-            ? (verifyRows.length === 1 ? verifyRows[0] : null)
-            : verifyRows;
-        if (!verified) throw new Error('আপডেটের পর সদস্যের রেকর্ড পাওয়া যায়নি');
+        if (updateError) throw updateError;
+        if (!updateResult?.success || !updateResult?.profile) {
+            throw new Error(updateResult?.error || 'প্রোফাইল সংরক্ষণ নিশ্চিত করা যায়নি');
+        }
+        const verified = updateResult.profile;
         const notSaved = Object.entries(updateData).filter(([field, value]) =>
             String(verified[field] ?? '').trim() !== String(value).trim()
         );
         if (notSaved.length) {
-            console.error('❌ DB verification failed:', notSaved.map(([field]) => field));
-            throw new Error('তথ্য ডেটাবেসে সংরক্ষিত হয়েছে কি না নিশ্চিত হওয়া যায়নি। পুনরায় চেষ্টা করার আগে অ্যাডমিনকে জানান।');
+            throw new Error('তথ্য ডেটাবেসে সংরক্ষণ নিশ্চিত করা যায়নি।');
         }
 
         // Session-এ শুধু সদ্য সংরক্ষিত মান sync; legacy profile_updated আর lock decision নয়
