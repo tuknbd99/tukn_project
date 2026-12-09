@@ -2868,6 +2868,24 @@ body.dark-mode .all-clear-box p {
         </div>
     </div>
 
+    <!-- 🧾 Financial reconciliation screening: read-only, no ledger mutation -->
+    <section id="financialAuditSnapshot" class="content-card mb-6 no-print">
+        <div class="card-header">
+            <h3><i class="fas fa-shield-alt mr-2 text-emerald-600"></i>আর্থিক হিসাব যাচাই ও সতর্কতা</h3>
+            <button type="button" onclick="loadFinancialAuditSnapshot(true)" class="btn btn-info btn-sm"><i class="fas fa-sync-alt mr-1"></i> যাচাই করুন</button>
+        </div>
+        <div class="p-4">
+            <p class="text-sm text-gray-500 mb-3">এটি কেবল সম্ভাব্য অসংগতি শনাক্ত করে; কোনো পেমেন্ট, ব্যালেন্স বা লেজার পরিবর্তন করে না।</p>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div class="rounded-xl border p-3"><p class="text-xs text-gray-500">সম্ভাব্য ডুপ্লিকেট মাসিক জমা</p><p id="auditDuplicateMonthlyCount" class="text-2xl font-bold">—</p></div>
+                <div class="rounded-xl border p-3"><p class="text-xs text-gray-500">মাসিক জমার পরিমাণ যাচাই প্রয়োজন</p><p id="auditAmountMismatchCount" class="text-2xl font-bold">—</p></div>
+                <div class="rounded-xl border p-3"><p class="text-xs text-gray-500">অপেক্ষমাণ পেমেন্ট</p><p id="auditPendingPaymentCount" class="text-2xl font-bold">—</p></div>
+            </div>
+            <div id="financialAuditFindings" class="mt-3 text-sm" aria-live="polite">যাচাইয়ের অপেক্ষায়...</div>
+            <p id="financialAuditUpdatedAt" class="text-xs text-gray-400 mt-3"></p>
+        </div>
+    </section>
+
     <!-- চলতি মাসের আদায়: loadRealDashboard() এই কার্ডের মান ও মাসের নাম আপডেট করে -->
     <section class="monthly-collection-wrap mb-6 no-print" aria-label="চলতি মাসের আদায়">
         <div class="stat-card collection monthly-collection-card">
@@ -10106,6 +10124,7 @@ function showTab(tabName) {
         switch(tabName) {
             case 'dashboard':
                 if (typeof loadRealDashboard === 'function') loadRealDashboard();
+                if (typeof loadFinancialAuditSnapshot === 'function') loadFinancialAuditSnapshot();
                 if (typeof loadFundDashboard === 'function') loadFundDashboard();
                 if (typeof reportDashboard !== 'undefined' && reportDashboard && typeof reportDashboard.init === 'function') {
                     reportDashboard.init();
@@ -21814,6 +21833,87 @@ function editBranchAdminPermissions(adminId) {
 // ✅ FINAL: loadRealDashboard()
 // 📆 মাসিক সংগ্রহ = current মাসে জমা পড়া টাকা (submitted_at)
 // ============================================================
+
+// ============================================================
+// 🛡️ READ-ONLY FINANCIAL RECONCILIATION SCREENING
+// Flags possible issues; never edits payments, balances or ledger.
+// ============================================================
+let financialAuditLastRun = 0;
+let financialAuditBusy = false;
+async function loadFinancialAuditSnapshot(force = false) {
+    const root = document.getElementById('financialAuditFindings');
+    if (!root || financialAuditBusy || (!force && Date.now() - financialAuditLastRun < 300000)) return;
+    const client = initSupabaseClient();
+    if (!client) { root.textContent = 'ডেটাবেস সংযোগ পাওয়া যায়নি।'; return; }
+    financialAuditBusy = true;
+    root.textContent = 'পেমেন্ট ও সদস্যের তথ্য যাচাই হচ্ছে...';
+    try {
+        const fetchAll = async query => {
+            const rows = [];
+            for (let offset = 0; ; offset += 1000) {
+                const { data, error } = await query.range(offset, offset + 999);
+                if (error) throw error;
+                rows.push(...(data || []));
+                if (!data || data.length < 1000) break;
+            }
+            return rows;
+        };
+        const [payments, members] = await Promise.all([
+            fetchAll(client.from('payments').select('id,member_id,amount,status,month,year,payment_mode,submitted_at').order('id', { ascending: true })),
+            fetchAll(client.from('members').select('member_id,full_name,member_type,monthly_due,monthly_savings,status'))
+        ]);
+        const memberMap = new Map(members.map(m => [String(m.member_id), m]));
+        const monthlyModes = new Set(['monthly','মাসিক','monthly_savings','monthly_saving']);
+        const isMonthly = p => monthlyModes.has(String(p.payment_mode || 'monthly').trim().toLowerCase());
+        const approvedMonthly = payments.filter(p => p.status === 'approved' && isMonthly(p));
+        const pendingCount = payments.filter(p => p.status === 'pending').length;
+        const groups = new Map();
+        approvedMonthly.forEach(p => {
+            const m = memberMap.get(String(p.member_id));
+            const type = String(m?.member_type || '').trim().toLowerCase();
+            if (!['regular','term','মেয়াদী','মেয়াদী','মেয়াদী সদস্য','মেয়াদী সদস্য'].includes(type)) return;
+            const month = String(p.month || '').trim().toLowerCase();
+            const year = String(p.year || '').trim();
+            if (!month || !year) return;
+            const key = [p.member_id, year, month].join('|');
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(p);
+        });
+        const duplicateGroups = [...groups.entries()].filter(([, list]) => list.length > 1);
+        const mismatchRows = [];
+        approvedMonthly.forEach(p => {
+            const m = memberMap.get(String(p.member_id));
+            const type = String(m?.member_type || '').trim().toLowerCase();
+            if (!m || !['regular','term','মেয়াদী','মেয়াদী','মেয়াদী সদস্য','মেয়াদী সদস্য'].includes(type)) return;
+            const expected = Number(m.monthly_due || m.monthly_savings || 0);
+            const actual = Number(p.amount || 0);
+            if (expected > 0 && Math.abs(actual - expected) > 0.01) mismatchRows.push({ payment:p, member:m, expected, actual });
+        });
+        const set = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = String(value); };
+        set('auditDuplicateMonthlyCount', duplicateGroups.length.toLocaleString('en-BD'));
+        set('auditAmountMismatchCount', mismatchRows.length.toLocaleString('en-BD'));
+        set('auditPendingPaymentCount', pendingCount.toLocaleString('en-BD'));
+        const lines = [];
+        duplicateGroups.slice(0, 10).forEach(([key, list]) => {
+            const m = memberMap.get(String(list[0].member_id));
+            lines.push('<li>সম্ভাব্য ডুপ্লিকেট: ' + escapeHtml(m?.full_name || list[0].member_id) + ' — ' + escapeHtml(list[0].month || '') + ' ' + escapeHtml(list[0].year || '') + ' (' + list.length + 'টি অনুমোদিত জমা)</li>');
+        });
+        mismatchRows.slice(0, 10).forEach(x => {
+            lines.push('<li>পরিমাণ যাচাই: ' + escapeHtml(x.member.full_name || x.member.member_id) + ' — জমা ৳' + x.actual.toFixed(2) + ', নির্ধারিত ৳' + x.expected.toFixed(2) + '</li>');
+        });
+        const more = duplicateGroups.length + mismatchRows.length > 20 ? '<p class="text-xs text-gray-500 mt-2">প্রাথমিকভাবে সর্বোচ্চ ২০টি উদাহরণ দেখানো হয়েছে।</p>' : '';
+        root.innerHTML = lines.length ? '<ul class="list-disc pl-5 space-y-1">' + lines.join('') + '</ul>' + more : '<p class="text-emerald-700 font-semibold">এই যাচাইয়ে কোনো সম্ভাব্য ডুপ্লিকেট বা মাসিক জমার পরিমাণের অমিল পাওয়া যায়নি।</p>';
+        set('financialAuditUpdatedAt', 'সর্বশেষ যাচাই: ' + new Date().toLocaleString('bn-BD') + ' · সম্ভাব্য সমস্যা ম্যানুয়ালি যাচাই করতে হবে');
+        financialAuditLastRun = Date.now();
+    } catch (error) {
+        console.error('Financial audit screening failed:', error);
+        root.textContent = 'হিসাব যাচাই করা যায়নি: ' + (error.message || 'অজানা ত্রুটি');
+    } finally {
+        financialAuditBusy = false;
+    }
+}
+window.loadFinancialAuditSnapshot = loadFinancialAuditSnapshot;
+
 async function loadRealDashboard() {
     try {
         const client = initSupabaseClient();
