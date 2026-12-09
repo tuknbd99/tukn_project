@@ -10,6 +10,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌙</text></svg>">
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="supabase-config.js"></script>
+    <script src="assets/js/loan-calc.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     
@@ -16134,6 +16135,21 @@ async function openLoanCollectionReport() {
                     <p>লোড হচ্ছে...</p>
                 </div>
             </div>
+            <div class="mt-5 border-t pt-4">
+                <h5 class="font-bold text-gray-800 mb-3"><i class="fas fa-exclamation-triangle text-red-600 mr-2"></i>বকেয়া কিস্তি — Smart Search</h5>
+                <div class="grid grid-cols-1 md:grid-cols-4 gap-2 mb-3">
+                    <input id="loanDueSmartSearch" oninput="renderLoanDuesSmart()" placeholder="সদস্যের নাম / আইডি / মোবাইল / লোন নম্বর" class="border rounded-lg p-2 text-sm">
+                    <select id="loanDueSmartYear" onchange="renderLoanDuesSmart()" class="border rounded-lg p-2 text-sm"><option value="all">সকল বছর</option></select>
+                    <select id="loanDueSmartMonth" onchange="renderLoanDuesSmart()" class="border rounded-lg p-2 text-sm"><option value="all">সকল মাস</option><option value="0">জানুয়ারি</option><option value="1">ফেব্রুয়ারি</option><option value="2">মার্চ</option><option value="3">এপ্রিল</option><option value="4">মে</option><option value="5">জুন</option><option value="6">জুলাই</option><option value="7">আগস্ট</option><option value="8">সেপ্টেম্বর</option><option value="9">অক্টোবর</option><option value="10">নভেম্বর</option><option value="11">ডিসেম্বর</option></select>
+                    <select id="loanDueSmartSort" onchange="renderLoanDuesSmart()" class="border rounded-lg p-2 text-sm"><option value="desc">সর্বোচ্চ বকেয়া আগে</option><option value="asc">সর্বনিম্ন বকেয়া আগে</option></select>
+                </div>
+                <div class="flex gap-2 mb-3">
+                    <button onclick="exportLoanDuesSmart()" class="btn btn-success btn-sm"><i class="fas fa-file-excel mr-1"></i> CSV</button>
+                    <button onclick="printLoanDuesSmart()" class="btn btn-purple btn-sm"><i class="fas fa-print mr-1"></i> প্রিন্ট</button>
+                </div>
+                <div id="loanDueSmartSummary" class="grid grid-cols-2 md:grid-cols-3 gap-2 mb-3"></div>
+                <div id="loanDueSmartContainer" class="table-scroll max-h-96 border rounded-lg"><div class="text-center text-gray-500 p-6">বকেয়া কিস্তি লোড হচ্ছে...</div></div>
+            </div>
         </div>
     `;
     
@@ -16141,6 +16157,7 @@ async function openLoanCollectionReport() {
     
     setTimeout(() => {
         loadLoanCollectionReport();
+        loadLoanDuesSmartReport();
     }, 300);
 }
 
@@ -16285,6 +16302,75 @@ async function loadLoanCollectionReport() {
             ❌ লোড করতে সমস্যা: ${e.message}
         </div>`;
     }
+}
+
+// ============================================================
+// LOAN INSTALLMENT DUES — same schedule and late-fee rules as LoanCalc
+// ============================================================
+let smartLoanDueRows=[];
+function renderLoanDuesSmart(){
+    const box=document.getElementById('loanDueSmartContainer');if(!box)return;
+    const activeId=document.activeElement?.id,caret=activeId==='loanDueSmartSearch'?document.activeElement.selectionStart:null;
+    const search=(document.getElementById('loanDueSmartSearch')?.value||'').trim().toLowerCase();
+    const year=document.getElementById('loanDueSmartYear')?.value||'all';
+    const month=document.getElementById('loanDueSmartMonth')?.value||'all';
+    const sort=document.getElementById('loanDueSmartSort')?.value||'desc';
+    const rows=smartLoanDueRows.map(r=>({...r,installments:r.installments.filter(x=>(year==='all'||String(x.year)===year)&&(month==='all'||String(x.month)===month))}))
+        .map(r=>({...r,due_count:r.installments.length,due_amount:r.installments.reduce((s,x)=>s+x.total_amount,0)}))
+        .filter(r=>r.due_count>0&&[r.member_name,r.member_id,r.mobile,r.loan_no].some(v=>String(v||'').toLowerCase().includes(search)));
+    rows.sort((a,b)=>sort==='asc'?a.due_amount-b.due_amount:b.due_amount-a.due_amount);
+    const total=rows.reduce((s,r)=>s+r.due_amount,0),count=rows.reduce((s,r)=>s+r.due_count,0);
+    const summary=document.getElementById('loanDueSmartSummary');
+    if(summary)summary.innerHTML='<div class="p-3 rounded-lg bg-red-50"><div class="text-xs text-gray-600">বকেয়া লোন</div><b>'+rows.length+' টি</b></div><div class="p-3 rounded-lg bg-amber-50"><div class="text-xs text-gray-600">বকেয়া কিস্তি</div><b>'+count+' টি</b></div><div class="p-3 rounded-lg bg-emerald-50"><div class="text-xs text-gray-600">মোট বকেয়া</div><b>৳ '+formatAmount(total)+'</b></div>';
+    const ys=[...new Set(smartLoanDueRows.flatMap(r=>r.installments.map(x=>x.year)))].sort((a,b)=>b-a),sel=document.getElementById('loanDueSmartYear'),old=sel.value;sel.innerHTML='<option value="all">সকল বছর</option>'+ys.map(y=>'<option value="'+y+'">'+y+'</option>').join('');sel.value=ys.includes(Number(old))?old:'all';
+    window.currentLoanDueSmartView=rows;
+    if(!rows.length){box.innerHTML='<div class="text-center text-gray-500 p-6">এই ফিল্টারে কোনো বকেয়া কিস্তি নেই।</div>';return;}
+    let html='<div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th>সদস্য</th><th>লোন</th><th>কিস্তি</th><th>তারিখ</th><th>মূল কিস্তি</th><th>বিলম্ব ফি</th><th>মোট বকেয়া</th></tr></thead><tbody>';
+    rows.forEach(r=>r.installments.forEach(x=>{html+='<tr><td>'+smartDueEscape(r.member_name)+'<br><small>'+smartDueEscape(r.member_id)+' · '+smartDueEscape(r.mobile)+'</small></td><td>'+smartDueEscape(r.loan_no)+'</td><td>#'+x.no+'</td><td>'+x.date+'</td><td>৳ '+formatAmount(x.emi)+'</td><td>৳ '+formatAmount(x.late_fee)+'</td><td class="font-bold text-red-600">৳ '+formatAmount(x.total_amount)+'</td></tr>';}));
+    box.innerHTML=html+'</tbody></table></div>';
+    if(activeId==='loanDueSmartSearch'){const el=document.getElementById('loanDueSmartSearch');if(el){el.focus();if(caret!==null)el.setSelectionRange(caret,caret);}}
+}
+async function loadLoanDuesSmartReport(){
+    const box=document.getElementById('loanDueSmartContainer');if(!box)return;
+    if(typeof LoanCalc==='undefined'){box.innerHTML='<div class="text-red-500 p-4">LoanCalc লোড হয়নি; কিস্তির হিসাব দেখানো যাচ্ছে না।</div>';return;}
+    box.innerHTML='<div class="text-center p-6">কিস্তির সময়সূচি যাচাই হচ্ছে...</div>';
+    const client=initSupabaseClient();if(!client)return;
+    try{
+        let q=client.from('loan_applications').select('id,member_id,member_name,application_no,amount,emi_amount,installment_count,duration_months,installment_type,approved_at,status,late_fee_percent,grace_period_days,branch_id').eq('status','approved');
+        const superUser=currentAdmin?.role==='super_admin'||currentAdmin?.role==='সুপার অ্যাডমিন'||currentAdmin?.role==='Super Admin';
+        if(!superUser&&currentAdmin?.branch_id)q=q.eq('branch_id',currentAdmin.branch_id);
+        const lr=await q.limit(10000);if(lr.error)throw lr.error;
+        const loans=lr.data||[],ids=loans.map(l=>l.id),loanPayments=[];
+        for(let i=0;i<ids.length;i+=200){const pr=await client.from('loan_payments').select('*').in('loan_id',ids.slice(i,i+200));if(pr.error)throw pr.error;loanPayments.push(...(pr.data||[]));}
+        const memberIds=[...new Set(loans.map(l=>l.member_id).filter(Boolean))],members=[];
+        for(let i=0;i<memberIds.length;i+=200){const mr=await client.from('members').select('member_id,full_name,mobile').in('member_id',memberIds.slice(i,i+200));if(mr.error)throw mr.error;members.push(...(mr.data||[]));}
+        const memberMap=Object.fromEntries(members.map(m=>[m.member_id,m]));
+        const byLoan={};loanPayments.forEach(p=>{(byLoan[p.loan_id]??=[]).push(p);});
+        const today=new Date();today.setHours(0,0,0,0);smartLoanDueRows=[];
+        loans.forEach(loan=>{
+            const count=Number(loan.installment_count)||Number(loan.duration_months)||12,emi=Number(loan.emi_amount)||0;
+            const start=loan.approved_at?new Date(loan.approved_at):null;if(!start||!emi||!count)return;
+            const schedule=LoanCalc.buildSchedule({amount:loan.amount,durationMonths:count,installmentType:loan.installment_type||'monthly',startDate:start,lateFeePercent:Number(loan.late_fee_percent)||2,graceDays:Number(loan.grace_period_days)||5,payments:byLoan[loan.id]||[]});
+            const installments=schedule.schedule.filter(x=>{
+                const due=new Date(x.dueDate);due.setHours(0,0,0,0);
+                return due<=today&&!x.isPaid&&!x.isWaived&&x.status!=='pending_verification';
+            }).map(x=>({no:x.installmentNo,date:x.dueDate.toLocaleDateString('en-CA'),year:x.dueDate.getFullYear(),month:x.dueDate.getMonth(),emi:Number(x.emiAmount)||0,late_fee:Number(x.lateFee)||0,total_amount:Number(x.totalAmount)||0}));
+            if(!installments.length)return;
+            const m=memberMap[loan.member_id]||{};
+            smartLoanDueRows.push({loan_id:loan.id,loan_no:loan.application_no||String(loan.id),member_id:loan.member_id,member_name:m.full_name||loan.member_name||'অজানা',mobile:m.mobile||'',installments});
+        });
+        renderLoanDuesSmart();
+    }catch(e){console.error('Loan due search error:',e);box.innerHTML='<div class="text-red-500 p-4">লোন বকেয়া লোড করা যায়নি: '+smartDueEscape(e.message||'অজানা ত্রুটি')+'</div>';}
+}
+function exportLoanDuesSmart(){
+    const rows=window.currentLoanDueSmartView||[];if(!rows.length){showToast('কোনো বকেয়া নেই','info');return;}
+    const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"',data=[['সদস্য','আইডি','মোবাইল','লোন নম্বর','কিস্তি','তারিখ','মূল কিস্তি','বিলম্ব ফি','মোট'],...rows.flatMap(r=>r.installments.map(x=>[r.member_name,r.member_id,r.mobile,r.loan_no,x.no,x.date,x.emi,x.late_fee,x.total_amount]))];
+    const blob=new Blob(['\uFEFF'+data.map(row=>row.map(q).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TUKNBD-loan-due.csv';a.click();URL.revokeObjectURL(url);
+}
+function printLoanDuesSmart(){
+    const rows=window.currentLoanDueSmartView||[],body=rows.flatMap(r=>r.installments.map(x=>'<tr><td>'+smartDueEscape(r.member_name)+'</td><td>'+smartDueEscape(r.member_id)+'</td><td>'+smartDueEscape(r.loan_no)+'</td><td>'+x.no+'</td><td>'+x.date+'</td><td>'+x.total_amount.toFixed(2)+'</td></tr>')).join('');
+    const w=window.open('','_blank');if(!w){showToast('পপ-আপ অনুমতি দিন','warning');return;}
+    w.document.write('<html><head><meta charset="utf-8"><title>লোন বকেয়া</title><style>body{font-family:Arial;padding:20px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #999;padding:7px}</style></head><body><h2>TUKNBD — লোন বকেয়া কিস্তি</h2><table><tr><th>সদস্য</th><th>আইডি</th><th>লোন</th><th>কিস্তি</th><th>তারিখ</th><th>বকেয়া</th></tr>'+body+'</table></body></html>');w.document.close();w.print();
 }
 
 // ═══════════════════════════════════════════════════════════
