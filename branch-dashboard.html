@@ -1895,6 +1895,21 @@ async function getMyBranchMemberIds(forceRefresh = false) {
 }
 
 function invalidateMemberCache() { _memberIdsCache = null; _memberIdsCacheTime = 0; }
+function normalizeBranchMemberId(value) { return String(value || '').trim().toUpperCase(); }
+async function fetchBranchMemberDetails(branchRows, columns) {
+ const rawIds = [...new Set((branchRows || []).map(r => String(r && r.member_id || '').trim()).filter(Boolean))];
+ if (!rawIds.length || !supabaseClient) return { byId: new Map(), error: null };
+ const variants = [...new Set(rawIds.flatMap(id => [id, id.toUpperCase(), id.toLowerCase()]))];
+ const found = []; let queryError = null;
+ for (let i = 0; i < variants.length; i += 100) {
+  const result = await safeQuery(supabaseClient.from('members').select(columns || '*').in('member_id', variants.slice(i, i + 100)), 'branch-member-details');
+  if (result.error) { queryError = result.error; console.error('Branch member details query failed:', result.error); }
+  if (result.data && result.data.length) found.push(...result.data);
+ }
+ const byId = new Map();
+ found.forEach(m => { const key = normalizeBranchMemberId(m.member_id); if (key && !byId.has(key)) byId.set(key, m); });
+ return { byId, error: queryError };
+}
 
 // ============================================================
 // ✅ TOAST & UTILS
@@ -2832,15 +2847,11 @@ async function loadRecentMembers() {
         console.error('Recent member details query failed:', memberError);
     }
 
-    const normalizeId = value => String(value || '').trim().toUpperCase();
-    const memberMap = new Map();
-    (members || []).forEach(m => memberMap.set(normalizeId(m.member_id), m));
+    const { byId: memberMap, error: detailError } = await fetchBranchMemberDetails(bm, '*');
+    const safeText = value => dueEscape(String(value ?? ''));
+    const normalizeId = normalizeBranchMemberId;
 
-    const safeText = value => typeof dueEscape === 'function'
-        ? dueEscape(String(value ?? ''))
-        : String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-
-    container.innerHTML = `<div class="card mt-3">
+        container.innerHTML = `<div class="card mt-3">
         <div class="card-header">
             <h3><i class="fas fa-users"></i> সাম্প্রতিক সদস্য</h3>
             <button onclick="handleNavClick('members')" class="btn btn-info btn-sm">
@@ -2853,7 +2864,7 @@ async function loadRecentMembers() {
                 const m = memberMap.get(normalizeId(memberId)) || {};
                 const name = m.full_name || m.member_name || b.full_name || b.member_name || '';
                 const balanceAvailable = m.balance !== undefined && m.balance !== null && m.balance !== '';
-                const displayName = name ? safeText(name) : (memberError ? 'তথ্য লোড হয়নি' : 'সদস্যের নাম পাওয়া যায়নি');
+                const displayName = name ? safeText(name) : (detailError ? 'নাম লোড হয়নি' : 'নাম পাওয়া যায়নি');
                 const avatar = name ? safeText(String(name).trim().charAt(0)) : '—';
                 const balanceText = balanceAvailable ? formatAmountWithText(Number(m.balance)) : '—';
                 return `<div class="flex justify-between items-center border-b py-3 last:border-0" style="border-color:var(--border);">
@@ -2892,17 +2903,11 @@ async function loadMembers() {
         </td></tr>`;
         return;
     }
-    const memberIds = bm.map(b => b.member_id);
-    const { data: members } = await safeQuery(
-        supabaseClient.from('members').select('member_id, full_name, mobile, present_district, status, balance')
-            .in('member_id', memberIds), 'members-d'
-    );
-    const map = {};
-    (members || []).forEach(m => { map[m.member_id] = m; });
+    const { byId: memberMap, error: detailError } = await fetchBranchMemberDetails(bm, 'member_id, full_name, member_name, mobile, present_district, status, balance');
     
     tbody.innerHTML = bm.map(b => {
-        const m = map[b.member_id] || {};
-        const name = m.full_name || '❌ Missing';
+        const m = memberMap.get(normalizeBranchMemberId(b.member_id)) || {};
+        const name = m.full_name || m.member_name || (detailError ? 'নাম লোড হয়নি' : 'নাম পাওয়া যায়নি');
         const status = m.status || b.status || 'pending';
         const sc = status === 'active' ? 'status-active' : status === 'pending' ? 'status-pending' : 'status-rejected';
         const st = status === 'active' ? '✅ সক্রিয়' : status === 'pending' ? '⏳ পেন্ডিং' : '❌ বাতিল';
@@ -2940,16 +2945,11 @@ async function loadPendingMembers() {
         </div>`;
         return;
     }
-    const ids = bm.map(b => b.member_id);
-    const { data: members } = await safeQuery(
-        supabaseClient.from('members').select('member_id, full_name, mobile').in('member_id', ids), 'pending-d'
-    );
-    const map = {};
-    (members || []).forEach(m => { map[m.member_id] = m; });
+    const { byId: memberMap, error: detailError } = await fetchBranchMemberDetails(bm, 'member_id, full_name, member_name, mobile');
     
     c.innerHTML = bm.map(b => {
-        const m = map[b.member_id] || {};
-        const name = m.full_name || 'Unknown';
+        const m = memberMap.get(normalizeBranchMemberId(b.member_id)) || {};
+        const name = m.full_name || m.member_name || (detailError ? 'নাম লোড হয়নি' : 'নাম পাওয়া যায়নি');
         return `<div class="flex justify-between items-center border-b py-3 last:border-0" style="border-color:var(--border);">
             <div class="flex items-center gap-3">
                 <div class="member-avatar">${name.charAt(0)}</div>
