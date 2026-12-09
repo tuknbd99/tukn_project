@@ -200,10 +200,10 @@ Deno.serve(async (req) => {
 
     const fields: Record<string, string> = {};
     for (const [key, rawValue] of entries) fields[key] = (rawValue as string).trim();
-    if (fields.date_of_birth && !/^\\d{4}-\\d{2}-\\d{2}$/.test(fields.date_of_birth)) {
+    if (fields.date_of_birth && !/^\d{4}-\d{2}-\d{2}$/.test(fields.date_of_birth)) {
       return jsonResponse({ error: "জন্মতারিখের ফরম্যাট সঠিক নয়" }, 400, cors);
     }
-    if (fields.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(fields.email)) {
+    if (fields.email && !/^[^\s@]+@[^\s@]+\\.[^\s@]+$/.test(fields.email)) {
       return jsonResponse({ error: "ইমেইল ঠিকানাটি সঠিক নয়" }, 400, cors);
     }
 
