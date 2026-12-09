@@ -3803,7 +3803,216 @@ async function loadReports() {
 }
 
 function loadSavingsLoanReport() { loadReports(); }
-function loadSavingsDue() { loadReports(); }
+
+// ============================================================
+// SMART SAVINGS DUE — branch-scoped, approved-payment based
+// ============================================================
+let savingsDueRows = [];
+let savingsDueMembers = [];
+
+function dueMonthIndex(value) {
+    const v = String(value || '').trim().toLowerCase();
+    const aliases = {
+        'জানুয়ারি':0,'জানুয়ারি':0,'january':0,'jan':0,'1':0,
+        'ফেব্রুয়ারি':1,'ফেব্রুয়ারি':1,'february':1,'feb':1,'2':1,
+        'মার্চ':2,'march':2,'mar':2,'3':2,
+        'এপ্রিল':3,'april':3,'apr':3,'4':3,
+        'মে':4,'may':4,'5':4,
+        'জুন':5,'june':5,'jun':5,'6':5,
+        'জুলাই':6,'july':6,'jul':6,'7':6,
+        'আগস্ট':7,'অগাস্ট':7,'august':7,'aug':7,'8':7,
+        'সেপ্টেম্বর':8,'september':8,'sep':8,'9':8,
+        'অক্টোবর':9,'october':9,'oct':9,'10':9,
+        'নভেম্বর':10,'november':10,'nov':10,'11':10,
+        'ডিসেম্বর':11,'december':11,'dec':11,'12':11
+    };
+    return Object.prototype.hasOwnProperty.call(aliases, v) ? aliases[v] : -1;
+}
+
+function dueBnMonth(index) {
+    return ['জানুয়ারি','ফেব্রুয়ারি','মার্চ','এপ্রিল','মে','জুন','জুলাই','আগস্ট','সেপ্টেম্বর','অক্টোবর','নভেম্বর','ডিসেম্বর'][index];
+}
+
+function dueEscape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    }[ch]));
+}
+
+function calculateBranchSavingsDue(members, payments) {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth();
+    const paid = new Set();
+    (payments || []).filter(p => p.status === 'approved').forEach(p => {
+        const mi = dueMonthIndex(p.month);
+        const yr = Number(String(p.year || '').trim());
+        if (mi >= 0 && yr > 0) paid.add(String(p.member_id) + '|' + yr + '|' + mi);
+    });
+
+    const rows = [];
+    (members || []).forEach(m => {
+        const memberType = String(m.member_type || '').toLowerCase().trim();
+        if (memberType !== 'regular') return; // current members have no monthly savings dues
+        if (String(m.status || '').toLowerCase() !== 'active') return;
+        const monthlyAmount = Number(m.monthly_due ?? m.monthly_savings ?? 0);
+        if (!(monthlyAmount > 0)) return;
+
+        const startValue = m.approved_at || m.join_date || m.created_at;
+        if (!startValue) return;
+        const start = new Date(startValue);
+        if (Number.isNaN(start.getTime())) return;
+        const startYear = start.getFullYear(), startMonth = start.getMonth();
+
+        const termYears = Number(m.member_term || 0);
+        const end = new Date(startYear + (termYears > 0 ? termYears : 12), startMonth, 1);
+        const periods = [];
+        let y = startYear, mo = startMonth;
+        while ((y < currentYear || (y === currentYear && mo <= currentMonth)) &&
+               new Date(y, mo, 1) < end && periods.length < 240) {
+            if (!paid.has(String(m.member_id) + '|' + y + '|' + mo)) {
+                periods.push({ year:y, month:mo, label:dueBnMonth(mo) + ' ' + y });
+            }
+            mo++;
+            if (mo > 11) { mo = 0; y++; }
+        }
+        if (!periods.length) return;
+        rows.push({
+            member_id:m.member_id,
+            full_name:m.full_name || '',
+            mobile:m.mobile || '',
+            refer_code:m.refer_code || m.referral_code || '',
+            monthly_amount:monthlyAmount,
+            due_count:periods.length,
+            due_amount:periods.length * monthlyAmount,
+            periods,
+            branch_name:m.branch_name || ''
+        });
+    });
+    return rows;
+}
+
+function renderSavingsDueSmartSearch() {
+    const root = document.getElementById('savingsDueContent');
+    if (!root) return;
+    const search = (document.getElementById('savingsDueSearch')?.value || '').trim().toLowerCase();
+    const year = document.getElementById('savingsDueYear')?.value || 'all';
+    const month = document.getElementById('savingsDueMonth')?.value || 'all';
+    const sort = document.getElementById('savingsDueSort')?.value || 'desc';
+
+    let rows = savingsDueRows.map(row => {
+        const periods = row.periods.filter(p =>
+            (year === 'all' || String(p.year) === year) &&
+            (month === 'all' || String(p.month) === month)
+        );
+        return { ...row, periods, due_count:periods.length, due_amount:periods.length * row.monthly_amount };
+    }).filter(row => row.due_count > 0);
+
+    if (search) rows = rows.filter(r =>
+        [r.full_name,r.member_id,r.mobile,r.refer_code].some(v => String(v || '').toLowerCase().includes(search))
+    );
+    rows.sort((a,b) => sort === 'asc' ? a.due_amount - b.due_amount : b.due_amount - a.due_amount);
+
+    const total = rows.reduce((s,r) => s + r.due_amount, 0);
+    const periods = rows.reduce((s,r) => s + r.due_count, 0);
+    const money = n => Number(n || 0).toLocaleString('en-BD',{maximumFractionDigits:2});
+    root.innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+            <div class="p-3 rounded-xl" style="background:var(--bg-secondary);"><div class="text-xs" style="color:var(--text-muted);">বকেয়া সদস্য</div><div class="text-xl font-bold number">${rows.length}</div></div>
+            <div class="p-3 rounded-xl" style="background:var(--bg-secondary);"><div class="text-xs" style="color:var(--text-muted);">বকেয়া মাস</div><div class="text-xl font-bold number">${periods}</div></div>
+            <div class="p-3 rounded-xl" style="background:var(--bg-secondary);"><div class="text-xs" style="color:var(--text-muted);">মোট বকেয়া</div><div class="text-xl font-bold number" style="color:var(--danger);">৳ ${money(total)}</div></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mb-3">
+            <input id="savingsDueSearch" type="search" value="${dueEscape(search)}" oninput="renderSavingsDueSmartSearch()" placeholder="নাম / সদস্য আইডি / মোবাইল / রেফারেল কোড" class="form-control">
+            <select id="savingsDueYear" onchange="renderSavingsDueSmartSearch()" class="form-control">
+                <option value="all" ${year==='all'?'selected':''}>সকল বছর</option>
+                ${[...new Set(savingsDueRows.flatMap(r=>r.periods.map(p=>p.year)))].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${String(y)===year?'selected':''}>${y}</option>`).join('')}
+            </select>
+            <select id="savingsDueMonth" onchange="renderSavingsDueSmartSearch()" class="form-control">
+                <option value="all" ${month==='all'?'selected':''}>সকল মাস</option>
+                ${Array.from({length:12},(_,i)=>`<option value="${i}" ${String(i)===month?'selected':''}>${dueBnMonth(i)}</option>`).join('')}
+            </select>
+            <select id="savingsDueSort" onchange="renderSavingsDueSmartSearch()" class="form-control">
+                <option value="desc" ${sort==='desc'?'selected':''}>সর্বোচ্চ বকেয়া আগে</option>
+                <option value="asc" ${sort==='asc'?'selected':''}>সর্বনিম্ন বকেয়া আগে</option>
+            </select>
+        </div>
+        <div class="flex flex-wrap gap-2 mb-3">
+            <button class="btn btn-success btn-sm" onclick="exportSavingsDueCSV()"> <i class="fas fa-file-excel"></i> Excel / CSV</button>
+            <button class="btn btn-secondary btn-sm" onclick="printSavingsDue()"> <i class="fas fa-print"></i> প্রিন্ট</button>
+            <span class="text-xs self-center" style="color:var(--text-muted);">শুধু Approved জমা পরিশোধিত হিসেবে গণনা করা হয়েছে; Pending গণনা হয়নি।</span>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-sm" id="savingsDueTable">
+                <thead><tr><th class="text-left p-2">সদস্য</th><th class="text-left p-2">মোবাইল</th><th class="text-left p-2">বকেয়া মাস</th><th class="text-right p-2">মাসিক জমা</th><th class="text-right p-2">মোট বকেয়া</th><th class="text-left p-2">বিস্তারিত</th></tr></thead>
+                <tbody>${rows.length ? rows.map((r,i)=>`
+                    <tr class="border-t" style="border-color:var(--border);">
+                        <td class="p-2"><div class="font-semibold">${dueEscape(r.full_name)}</div><div class="text-xs" style="color:var(--text-muted);">${dueEscape(r.member_id)} ${r.refer_code ? ' · '+dueEscape(r.refer_code) : ''}</div></td>
+                        <td class="p-2">${dueEscape(r.mobile || '—')}</td>
+                        <td class="p-2">${r.due_count}</td>
+                        <td class="p-2 text-right number">৳ ${money(r.monthly_amount)}</td>
+                        <td class="p-2 text-right font-bold number" style="color:var(--danger);">৳ ${money(r.due_amount)}</td>
+                        <td class="p-2"><button class="btn btn-secondary btn-xs" onclick="showSavingsDueDetails(${i})">দেখুন</button></td>
+                    </tr>`).join('') : '<tr><td colspan="6" class="text-center p-6" style="color:var(--text-muted);">এই ফিল্টারে কোনো বকেয়া পাওয়া যায়নি।</td></tr>'}</tbody>
+            </table>
+        </div>`;
+    window.currentSavingsDueView = rows;
+}
+
+function showSavingsDueDetails(index) {
+    const row = (window.currentSavingsDueView || [])[index];
+    if (!row) return;
+    const list = row.periods.map(p=>p.label).join('، ');
+    alert('সদস্য: '+row.full_name+'\nআইডি: '+row.member_id+'\nবকেয়া মাস: '+list+'\nমোট বকেয়া: ৳ '+row.due_amount.toFixed(2));
+}
+
+function exportSavingsDueCSV() {
+    const rows = window.currentSavingsDueView || [];
+    const quote = v => '"' + String(v ?? '').replace(/"/g,'""') + '"';
+    const data = [['সদস্যের নাম','সদস্য আইডি','মোবাইল','রেফারেল কোড','বকেয়া মাস','মাসিক জমা','মোট বকেয়া'],
+        ...rows.map(r=>[r.full_name,r.member_id,r.mobile,r.refer_code,r.periods.map(p=>p.label).join(', '),r.monthly_amount,r.due_amount])];
+    const csv = '\uFEFF' + data.map(row=>row.map(quote).join(',')).join('\r\n');
+    const blob = new Blob([csv],{type:'text/csv;charset=utf-8;'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href=url; a.download='TUKNBD-savings-due.csv'; a.click();
+    URL.revokeObjectURL(url);
+}
+
+function printSavingsDue() {
+    const rows = window.currentSavingsDueView || [];
+    const body = rows.map((r,i)=>'<tr><td>'+(i+1)+'</td><td>'+dueEscape(r.full_name)+'<br>'+dueEscape(r.member_id)+'</td><td>'+dueEscape(r.mobile)+'</td><td>'+r.periods.map(p=>dueEscape(p.label)).join(', ')+'</td><td>'+r.due_count+'</td><td>৳ '+r.due_amount.toFixed(2)+'</td></tr>').join('');
+    const w = window.open('', '_blank');
+    if (!w) { showToast('পপ-আপ অনুমতি দিন', 'warning'); return; }
+    w.document.write('<html lang="bn"><head><meta charset="UTF-8"><title>সঞ্চয় বকেয়া</title><style>body{font-family:Arial,sans-serif;padding:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:7px;text-align:left}h2{text-align:center}</style></head><body><h2>TUKNBD — সঞ্চয় বকেয়া রিপোর্ট</h2><p>তারিখ: '+new Date().toLocaleDateString('bn-BD')+'</p><table><thead><tr><th>ক্রম</th><th>সদস্য</th><th>মোবাইল</th><th>বকেয়া মাস</th><th>মাস</th><th>টাকা</th></tr></thead><tbody>'+body+'</tbody></table></body></html>');
+    w.document.close(); w.focus(); w.print();
+}
+
+async function loadSavingsDue() {
+    const root = document.getElementById('savingsDueContent');
+    if (!root || !supabaseClient || !BRANCH_ID) return;
+    root.innerHTML = '<div class="text-center py-5"><div class="loading-spinner"></div><p>বকেয়া হিসাব করা হচ্ছে...</p></div>';
+    try {
+        const ids = await getMyBranchMemberIds();
+        if (!ids.length) {
+            savingsDueRows = [];
+            root.innerHTML = '<div class="text-center py-6" style="color:var(--text-muted);">এই শাখায় কোনো সদস্য নেই।</div>';
+            return;
+        }
+        const [memberRes,paymentRes] = await Promise.all([
+            safeQuery(supabaseClient.from('members').select('member_id,full_name,mobile,refer_code,referral_code,status,member_type,member_term,monthly_due,monthly_savings,approved_at,join_date,created_at').in('member_id',ids), 'savings-due-members'),
+            safeQuery(supabaseClient.from('payments').select('member_id,month,year,amount,status').in('member_id',ids).eq('status','approved').limit(10000), 'savings-due-payments')
+        ]);
+        if (memberRes.error) throw memberRes.error;
+        if (paymentRes.error) throw paymentRes.error;
+        savingsDueMembers = memberRes.data || [];
+        savingsDueRows = calculateBranchSavingsDue(savingsDueMembers,paymentRes.data || []);
+        renderSavingsDueSmartSearch();
+    } catch(e) {
+        console.error('Savings due load error:',e);
+        root.innerHTML = '<div class="text-center py-6" style="color:var(--danger);">বকেয়া হিসাব লোড করা যায়নি: '+dueEscape(e.message || 'Unknown error')+'</div>';
+    }
+}
+
 function loadLoanReport() { loadReports(); }
 function loadLoanCollection() { loadLoans(); }
 function loadRejectedPayments() { loadPayments(); }
