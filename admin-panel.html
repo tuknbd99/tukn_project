@@ -5612,10 +5612,12 @@ body.dark-mode .all-clear-box p {
         <div class="content-card">
             <div class="card-header no-print"><h3><i class="fas fa-database mr-2"></i>ব্যাকআপ ও রিস্টোর</h3></div>
             <div class="p-6">
+                <p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-4">ব্যাকআপে পাসওয়ার্ড/টোকেনের মতো গোপন ফিল্ড বাদ থাকবে। রিস্টোর হবে নিরাপদ MERGE পদ্ধতিতে—পুরোনো রেকর্ড মুছে ফেলা হবে না। এটি Supabase-এর পূর্ণ database/Storage/Auth backup-এর বিকল্প নয়।</p>
                 <div class="grid md:grid-cols-2 gap-6">
                     <div class="border rounded-lg p-6 text-center"><i class="fas fa-download text-4xl text-emerald-600 mb-3"></i><h4 class="font-bold text-lg mb-2">ব্যাকআপ নিন</h4><button onclick="createBackup()" class="btn btn-success w-full no-print"><i class="fas fa-download mr-2"></i> ব্যাকআপ ডাউনলোড</button></div>
-                    <div class="border rounded-lg p-6 text-center"><i class="fas fa-upload text-4xl text-blue-600 mb-3"></i><h4 class="font-bold text-lg mb-2">রিস্টোর করুন</h4><input type="file" id="restoreFile" accept=".json" class="mb-3 no-print"><button onclick="restoreBackup()" class="btn btn-warning w-full no-print"><i class="fas fa-upload mr-2"></i> রিস্টোর করুন</button><p class="text-xs text-red-400 mt-2">⚠️ সতর্কতা: রিস্টোর করলে বর্তমান ডেটা ওভাররাইট হবে!</p></div>
+                    <div class="border rounded-lg p-6 text-center"><i class="fas fa-upload text-4xl text-blue-600 mb-3"></i><h4 class="font-bold text-lg mb-2">রিস্টোর করুন</h4><input type="file" id="restoreFile" accept=".json" class="mb-3 no-print"><button onclick="restoreBackup()" class="btn btn-warning w-full no-print"><i class="fas fa-upload mr-2"></i> রিস্টোর করুন</button><p class="text-xs text-amber-600 mt-2">রিস্টোরে শুধু ব্যাকআপের রেকর্ড insert/update হবে; বর্তমান রেকর্ড মুছে যাবে না। অ্যাডমিন পরিচয়/অনুমতি টেবিল স্বয়ংক্রিয়ভাবে রিস্টোর হবে না।</p></div>
                 </div>
+                <div class="mt-6"><h4 class="font-semibold text-gray-700 mb-2">ডাউনলোড করা ব্যাকআপের ইতিহাস (এই ব্রাউজারে)</h4><div id="backupHistory" class="border rounded-lg p-3"></div></div>
             </div>
         </div>
     </div>
@@ -18358,12 +18360,15 @@ async function resetAdminPassword(adminId, adminName) {
         const client = initSupabaseClient();
         if (!client) { container.innerHTML = '<div class="text-red-500 p-4 text-center">❌ সংযোগ সমস্যা!</div>'; return; }
         try {
-            const { data } = await client.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(500);
+            const { data, error } = await client.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(500);
+            if (error) throw error;
             auditLogsData = data || [];
             renderAuditLogs();
-        } catch(e) { container.innerHTML = '<div class="text-center text-amber-500 py-8"><i class="fas fa-exclamation-triangle text-3xl block mb-3"></i><p>⚠️ audit_logs টেবিল এখনও তৈরি হয়নি।</p></div>'; }
+        } catch(e) {
+            console.error('Audit logs load error:', e);
+            container.innerHTML = '<div class="text-center text-amber-600 py-8"><i class="fas fa-exclamation-triangle text-3xl block mb-3"></i><p>অডিট লগ লোড করা যায়নি।</p><p class="text-xs mt-2">' + (e.message || 'অজানা ত্রুটি') + '</p></div>';
+        }
     }
-
     function renderAuditLogs() {
         const container = document.getElementById('auditLogsList');
         if (!container) return;
@@ -18390,106 +18395,153 @@ async function resetAdminPassword(adminId, adminName) {
     // ============================================================
     // ===== BACKUP FUNCTIONS =====
     // ============================================================
+    const TUKNBD_BACKUP_TABLES = [
+        'members', 'payments', 'withdrawals', 'loan_applications', 'loan_payments',
+        'representative_applications', 'complaints', 'notices', 'sliders', 'products',
+        'categories', 'ledger_transactions', 'main_ledger', 'welfare_fund',
+        'profit_distribution_history', 'referral_bonus_log', 'referral_bonus_lock',
+        'admin_balance_adjustments', 'audit_logs', 'loan_waivers', 'admins', 'admin_users',
+        'branches', 'branch_admins', 'branch_members', 'pending_direct_deposits',
+        'pending_direct_withdrawals'
+    ];
+
+    function sanitizeBackupRows(rows) {
+        const blocked = /^(password|password_hash|password_salt|secret|token|access_token|refresh_token|member_session_token|otp|api_key|private_key)$/i;
+        return (rows || []).map(function(row) {
+            const clean = {};
+            Object.entries(row || {}).forEach(function(entry) {
+                if (!blocked.test(entry[0])) clean[entry[0]] = entry[1];
+            });
+            return clean;
+        });
+    }
+
     async function createBackup() {
-        showToast('⏳ ব্যাকআপ তৈরি হচ্ছে...', 'info');
+        showToast('⏳ সম্পূর্ণ ডেটা ব্যাকআপ তৈরি হচ্ছে...', 'info');
         const client = initSupabaseClient();
         if (!client) { showToast('সংযোগ সমস্যা!', 'error'); return; }
         try {
-            const tables = ['members', 'payments', 'withdrawals', 'loan_applications', 'loan_payments', 'representative_applications', 'complaints', 'notices', 'sliders', 'products', 'categories', 'ledger_transactions', 'welfare_fund', 'profit_distribution_history', 'admins'];
             const backupData = {};
-            for (const table of tables) { const { data } = await client.from(table).select('*'); backupData[table] = data || []; }
-            backupData._metadata = { created_at: getBangladeshTime(), admin: currentAdmin?.username || 'unknown', version: '1.0' };
+            const pageSize = 1000;
+            for (const table of TUKNBD_BACKUP_TABLES) {
+                let offset = 0;
+                let allRows = [];
+                while (true) {
+                    const result = await client.from(table).select('*').range(offset, offset + pageSize - 1);
+                    if (result.error) throw new Error(table + ': ' + result.error.message);
+                    const batch = result.data || [];
+                    allRows = allRows.concat(batch);
+                    if (batch.length < pageSize) break;
+                    offset += pageSize;
+                }
+                backupData[table] = sanitizeBackupRows(allRows);
+            }
+            backupData._metadata = {
+                format: 'TUKNBD_BACKUP_V2',
+                created_at: getBangladeshTime(),
+                admin: currentAdmin?.username || currentAdmin?.full_name || 'unknown',
+                version: '2.0',
+                table_count: TUKNBD_BACKUP_TABLES.length,
+                row_count: TUKNBD_BACKUP_TABLES.reduce(function(sum, name) { return sum + (backupData[name] || []).length; }, 0),
+                excluded_fields: ['password', 'password_hash', 'secret', 'token', 'otp', 'api_key']
+            };
             const json = JSON.stringify(backupData, null, 2);
             const blob = new Blob([json], { type: 'application/json' });
+            const filename = 'tuknbd_backup_' + new Date().toISOString().slice(0,10) + '_' + Date.now() + '.json';
             const url = URL.createObjectURL(blob);
-            const a = document.createElement('a'); a.href = url; a.download = `backup_${new Date().toISOString().slice(0,10)}_${Date.now()}.json`; a.click();
-            URL.revokeObjectURL(url);
-            showToast('✅ ব্যাকআপ তৈরি হয়েছে!');
-        } catch(e) { showToast('❌ ব্যাকআপ তৈরি করতে সমস্যা!', 'error'); }
+            const a = document.createElement('a');
+            a.href = url; a.download = filename; a.click();
+            setTimeout(function() { URL.revokeObjectURL(url); }, 1500);
+            try {
+                const history = JSON.parse(localStorage.getItem('tukn_backup_history') || '[]');
+                history.unshift({ id: String(Date.now()), filename: filename, size: (blob.size / 1024).toFixed(1) + ' KB', created_at: new Date().toISOString(), rows: backupData._metadata.row_count });
+                localStorage.setItem('tukn_backup_history', JSON.stringify(history.slice(0, 20)));
+                loadBackupHistory();
+            } catch(historyError) { console.warn('Backup history could not be saved:', historyError); }
+            showToast('✅ ব্যাকআপ তৈরি হয়েছে: ' + TUKNBD_BACKUP_TABLES.length + 'টি টেবিল, ' + backupData._metadata.row_count + 'টি রেকর্ড।', 'success');
+        } catch(e) {
+            console.error('Backup failed:', e);
+            showToast('❌ ব্যাকআপ অসম্পূর্ণ—কোনো ফাইল তৈরি করা হয়নি। ' + (e.message || ''), 'error');
+        }
     }
 
     async function restoreBackup() {
         const fileInput = document.getElementById('restoreFile');
-        if (!fileInput || !fileInput.files || fileInput.files.length === 0) { showToast('দয়া করে একটি ব্যাকআপ ফাইল নির্বাচন করুন!', 'error'); return; }
-        if (!confirm('⚠️ সতর্কতা: রিস্টোর করলে বর্তমান ডেটা ওভাররাইট হবে! আপনি কি নিশ্চিত?')) return;
+        if (!fileInput || !fileInput.files || fileInput.files.length === 0) { showToast('দয়া করে একটি JSON ব্যাকআপ ফাইল নির্বাচন করুন!', 'error'); return; }
         const file = fileInput.files[0];
-        
         const reader = new FileReader();
         reader.onload = async function(e) {
             try {
                 const backupData = JSON.parse(e.target.result);
-                showToast('⏳ ডেটা রিস্টোর করা হচ্ছে...', 'info');
+                if (!backupData || typeof backupData !== 'object' || Array.isArray(backupData)) throw new Error('ব্যাকআপ ফাইলের কাঠামো সঠিক নয়');
+                const meta = backupData._metadata || {};
+                const allowed = new Set(TUKNBD_BACKUP_TABLES.filter(function(t) { return t !== 'admins' && t !== 'admin_users'; }));
+                const entries = Object.entries(backupData).filter(function(entry) { return entry[0] !== '_metadata' && allowed.has(entry[0]) && Array.isArray(entry[1]); });
+                if (!entries.length) throw new Error('রিস্টোর করার মতো অনুমোদিত টেবিল/ডেটা পাওয়া যায়নি');
+                const rowCount = entries.reduce(function(sum, entry) { return sum + entry[1].length; }, 0);
+                const skippedSensitive = ['admins', 'admin_users'].filter(function(t) { return Array.isArray(backupData[t]); });
+                const message = 'এই রিস্টোরটি MERGE করবে—ব্যাকআপে থাকা রেকর্ডগুলো primary key অনুযায়ী insert/update হবে।\n\nবর্তমান টেবিলের কোনো রেকর্ড মুছে ফেলা হবে না।\n\nটেবিল: ' + entries.length + '\nরেকর্ড: ' + rowCount + '\n' + (skippedSensitive.length ? 'অ্যাডমিন পরিচয়/অনুমতি টেবিল স্বয়ংক্রিয়ভাবে রিস্টোর হবে না: ' + skippedSensitive.join(', ') + '\n' : '') + '\nআগে বর্তমান ডেটার আলাদা ব্যাকআপ নিয়েছেন কি?';
+                if (!confirm(message)) return;
                 const client = initSupabaseClient();
                 if (!client) { showToast('সংযোগ সমস্যা!', 'error'); return; }
-                let success = 0, failed = 0;
-                for (const [table, data] of Object.entries(backupData)) {
-                    if (table === '_metadata') continue;
-                    if (!Array.isArray(data)) continue;
-                    try { await client.from(table).delete().neq('id', 0); if (data.length > 0) await client.from(table).insert(data); success++; } catch(e) { failed++; }
+                showToast('⏳ নিরাপদ MERGE রিস্টোর শুরু হয়েছে...', 'info');
+                let successTables = 0, failedTables = 0, restoredRows = 0;
+                const failures = [];
+                for (const entry of entries) {
+                    const table = entry[0];
+                    const rows = sanitizeBackupRows(entry[1]);
+                    try {
+                        for (let i = 0; i < rows.length; i += 200) {
+                            const batch = rows.slice(i, i + 200);
+                            if (!batch.length) continue;
+                            const result = await client.from(table).upsert(batch);
+                            if (result.error) throw result.error;
+                        }
+                        successTables++; restoredRows += rows.length;
+                    } catch(tableError) {
+                        failedTables++; failures.push(table + ': ' + (tableError.message || 'unknown error'));
+                    }
                 }
-                showToast(`✅ রিস্টোর সম্পূর্ণ! ${success} টি টেবিল সফল, ${failed} টি ব্যর্থ`, success > 0 ? 'success' : 'error');
-                setTimeout(() => location.reload(), 2000);
-            } catch(e) { showToast('❌ ইনভ্যালিড ব্যাকআপ ফাইল!', 'error'); }
+                const summary = 'MERGE রিস্টোর শেষ। সফল টেবিল: ' + successTables + ', ব্যর্থ: ' + failedTables + ', প্রক্রিয়াকৃত রেকর্ড: ' + restoredRows + (skippedSensitive.length ? '. নিরাপত্তার জন্য অ্যাডমিন টেবিল বাদ: ' + skippedSensitive.join(', ') : '');
+                console.log('Restore metadata:', meta, failures);
+                if (failures.length) { console.error('Restore table failures:', failures); showToast('⚠️ ' + summary + ' ব্যর্থ টেবিলের বিস্তারিত Console-এ দেখুন।', 'warning'); }
+                else showToast('✅ ' + summary, 'success');
+                fileInput.value = '';
+            } catch(err) {
+                console.error('Restore validation error:', err);
+                showToast('❌ রিস্টোর করা যায়নি: ' + (err.message || 'ইনভ্যালিড ব্যাকআপ'), 'error');
+            }
         };
+        reader.onerror = function() { showToast('❌ ব্যাকআপ ফাইল পড়া যায়নি!', 'error'); };
         reader.readAsText(file);
     }
 
-// ============================================================
-// ✅ ব্যাকআপ ইতিহাস
-// ============================================================
-function loadBackupHistory() {
-    const container = document.getElementById('backupHistory');
-    if (!container) return;
-    
-    const backups = JSON.parse(localStorage.getItem('tukn_backup_history') || '[]');
-    
-    if (backups.length === 0) {
-        container.innerHTML = `
-            <div class="text-center text-gray-400 text-sm py-4">
-                <i class="fas fa-database text-3xl block mb-2 text-gray-300"></i>
-                <p>কোনো ব্যাকআপ ইতিহাস নেই</p>
-            </div>
-        `;
-        return;
+    function loadBackupHistory() {
+        const container = document.getElementById('backupHistory');
+        if (!container) return;
+        let backups = [];
+        try { backups = JSON.parse(localStorage.getItem('tukn_backup_history') || '[]'); } catch(e) { backups = []; }
+        if (!backups.length) { container.innerHTML = '<p class="text-sm text-gray-400 text-center py-4">এখনো কোনো ব্যাকআপ ডাউনলোড করা হয়নি।</p>'; return; }
+        container.innerHTML = '<div class="space-y-2">' + backups.map(function(b) {
+            return '<div class="flex flex-wrap justify-between items-center gap-2 border-b py-2 text-sm"><div><span class="font-medium">' + String(b.filename || 'backup.json') + '</span><div class="text-xs text-gray-500">' + (b.created_at ? formatDateTimeBD(b.created_at) : '-') + ' · ' + (b.size || '-') + ' · ' + (b.rows || 0) + ' রেকর্ড</div></div><button onclick="restoreBackupFromHistory(\'' + String(b.id) + '\')" class="btn btn-info btn-xs">ফাইল বেছে নিন</button><button onclick="deleteBackupHistory(\'' + String(b.id) + '\')" class="btn btn-danger btn-xs">ইতিহাস মুছুন</button></div>';
+        }).join('') + '</div>';
     }
-    
-    container.innerHTML = backups.map(b => `
-        <div class="flex justify-between items-center border-b py-2 text-sm">
-            <div>
-                <span class="font-medium">${b.filename}</span>
-                <span class="text-xs text-gray-400 ml-2">${formatDateTimeBD(b.created_at)}</span>
-            </div>
-            <div>
-                <span class="text-xs text-gray-500">${b.size}</span>
-                <button onclick="restoreBackupFromHistory('${b.id}')" class="btn btn-info btn-xs ml-2">
-                    <i class="fas fa-undo"></i>
-                </button>
-                <button onclick="deleteBackupHistory('${b.id}')" class="btn btn-danger btn-xs ml-1">
-                    <i class="fas fa-trash"></i>
-                </button>
-            </div>
-        </div>
-    `).join('');
-}
 
-async function restoreBackupFromHistory(backupId) {
-    if (!confirm('এই ব্যাকআপটি রিস্টোর করতে চান?')) return;
-    showToast('⏳ ব্যাকআপ রিস্টোর করা হচ্ছে...', 'info');
-    setTimeout(() => {
-        showToast('✅ ব্যাকআপ রিস্টোর সম্পূর্ণ!', 'success');
-        location.reload();
-    }, 2000);
-}
+    function restoreBackupFromHistory(backupId) {
+        const fileInput = document.getElementById('restoreFile');
+        if (fileInput) fileInput.click();
+        showToast('এই তালিকায় শুধু ডাউনলোডের তথ্য আছে; আগের JSON ফাইলটি নির্বাচন করে রিস্টোর চাপুন।', 'info');
+    }
 
-function deleteBackupHistory(backupId) {
-    if (!confirm('এই ব্যাকআপ ইতিহাস মুছে ফেলতে চান?')) return;
-    let backups = JSON.parse(localStorage.getItem('tukn_backup_history') || '[]');
-    backups = backups.filter(b => b.id !== backupId);
-    localStorage.setItem('tukn_backup_history', JSON.stringify(backups));
-    loadBackupHistory();
-    showToast('✅ ব্যাকআপ ইতিহাস মুছে ফেলা হয়েছে!', 'success');
-}
-
+    function deleteBackupHistory(backupId) {
+        if (!confirm('শুধু এই ব্যাকআপ ইতিহাসের তথ্য মুছবেন? ডাউনলোড করা JSON ফাইল মুছবে না।')) return;
+        let backups = [];
+        try { backups = JSON.parse(localStorage.getItem('tukn_backup_history') || '[]'); } catch(e) { backups = []; }
+        backups = backups.filter(function(b) { return b.id !== backupId; });
+        localStorage.setItem('tukn_backup_history', JSON.stringify(backups));
+        loadBackupHistory();
+        showToast('ব্যাকআপ ইতিহাসের তথ্য মুছে ফেলা হয়েছে।', 'success');
+    }
 // ============================================================
 // ✅ ইভেন্ট পার্টিসিপ্যান্টস
 // ============================================================
