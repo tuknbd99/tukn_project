@@ -5017,9 +5017,11 @@
         const client = await initSupabase();
         if (!client) return;
         try {
-            const today = new Date();
-            const todayStr = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
-            const { data: events, error } = await client.from('events').select('*').in('status', ['upcoming', 'ongoing']).gte('event_date', todayStr).order('event_date', { ascending: true }).limit(1);
+            const now = new Date();
+            const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+            const displayUntil = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7);
+            const displayUntilStr = displayUntil.getFullYear() + '-' + String(displayUntil.getMonth() + 1).padStart(2, '0') + '-' + String(displayUntil.getDate()).padStart(2, '0');
+            const { data: events, error } = await client.from('events').select('*').in('status', ['upcoming', 'ongoing']).gte('event_date', todayStr).lte('event_date', displayUntilStr).order('event_date', { ascending: true });
             if (error) throw error;
             const eventNameEls = [document.getElementById('eventNameDisplay'), document.getElementById('eventNameDisplayMobile')].filter(Boolean);
             const noEventMsgs = [document.getElementById('noEventMessage'), document.getElementById('noEventMessageMobile')].filter(Boolean);
@@ -5028,8 +5030,15 @@
             const hoursEls = [document.getElementById('countdownHours'), document.getElementById('countdownHoursMobile')].filter(Boolean);
             const minutesEls = [document.getElementById('countdownMinutes'), document.getElementById('countdownMinutesMobile')].filter(Boolean);
             const secondsEls = [document.getElementById('countdownSeconds'), document.getElementById('countdownSecondsMobile')].filter(Boolean);
-            if (!events || events.length === 0) {
-                eventNameEls.forEach(el => el.textContent = 'কোনো আসন্ন ইভেন্ট নেই');
+            const upcomingEvent = (events || []).find(event => {
+                const parts = String(event.event_date || '').slice(0, 10).split('-').map(Number);
+                const timeParts = String(event.event_time || '00:00').split(':').map(Number);
+                if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return false;
+                const target = new Date(parts[0], parts[1] - 1, parts[2], timeParts[0] || 0, timeParts[1] || 0, 0);
+                return target.getTime() > now.getTime();
+            });
+            if (!upcomingEvent) {
+                eventNameEls.forEach(el => el.textContent = 'আগামী ৭ দিনের মধ্যে কোনো ইভেন্ট নেই');
                 noEventMsgs.forEach(el => el.style.display = 'block');
                 timerEls.forEach(el => el.style.display = 'none');
                 daysEls.forEach(el => el.textContent = '00');
@@ -5037,29 +5046,26 @@
                 minutesEls.forEach(el => el.textContent = '00');
                 secondsEls.forEach(el => el.textContent = '00');
                 if (countdownInterval) { clearInterval(countdownInterval); countdownInterval = null; }
+                currentEventId = null;
                 return;
             }
-            const event = events[0];
-            currentEventId = event.id;
-            eventNameEls.forEach(el => el.textContent = event.title || 'আসন্ন ইভেন্ট');
+            currentEventId = upcomingEvent.id;
+            eventNameEls.forEach(el => el.textContent = upcomingEvent.title || 'আসন্ন ইভেন্ট');
             noEventMsgs.forEach(el => el.style.display = 'none');
             timerEls.forEach(el => el.style.display = 'flex');
-            startCountdown(event.event_date);
+            startCountdown(upcomingEvent.event_date, upcomingEvent.event_time);
         } catch(e) { console.error('Load event countdown error:', e); }
     }
 
-    function startCountdown(eventDate) {
+    function startCountdown(eventDate, eventTime) {
         if (countdownInterval) { clearInterval(countdownInterval); countdownInterval = null; }
         let targetDate;
         try {
-            if (eventDate && eventDate.length === 10) {
-                const parts = eventDate.split('-');
-                targetDate = new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0);
-            } else {
-                targetDate = new Date(eventDate);
-            }
+            const dateParts = String(eventDate || '').slice(0, 10).split('-').map(Number);
+            const timeParts = String(eventTime || '00:00').split(':').map(Number);
+            targetDate = new Date(dateParts[0], dateParts[1] - 1, dateParts[2], timeParts[0] || 0, timeParts[1] || 0, 0);
         } catch(e) { targetDate = new Date(); }
-        if (isNaN(targetDate.getTime())) { targetDate = new Date(); targetDate.setDate(targetDate.getDate() + 30); }
+        if (isNaN(targetDate.getTime())) { targetDate = new Date(); targetDate.setDate(targetDate.getDate() + 7); }
         const targetTime = targetDate.getTime();
         function updateCountdown() {
             const now = new Date().getTime();
