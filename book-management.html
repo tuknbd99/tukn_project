@@ -1724,7 +1724,8 @@ async function loadBooksFromSupabase() {
             if (page.length < pageSize) break;
             from += pageSize;
         }
-        books = allBooks;
+        // Remove legacy/template placeholder URLs before rendering or previewing images.
+        books = allBooks.map(book => ({ ...book, image_url: getSafeBookImageUrl(book.image_url) || null }));
         filteredBooks = [...books];
         updateFilterDropdowns();
         renderCatalog();
@@ -2571,25 +2572,37 @@ function removeEditNewImage() {
 
 async function uploadImage(file, bookId) {
     if (!file) return null;
+    if (!file.type || !file.type.startsWith('image/')) {
+        showToast('শুধু ছবি ফাইল আপলোড করা যাবে!', 'error');
+        return null;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+        showToast('ছবির আকার সর্বোচ্চ ৫ MB হতে পারবে!', 'error');
+        return null;
+    }
+
     const sb = await initSupabase();
     if (!sb) return null;
 
     try {
-        const fileExt = file.name.split('.').pop();
-        const fileName = `${bookId}-${Date.now()}.${fileExt}`;
-        const filePath = `book-images/${fileName}`;
+        const allowedExt = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${allowedExt}`;
+        const filePath = `${bookId}/${fileName}`;
+        const bucket = sb.storage.from('book-images');
 
-        const { error } = await sb.storage.from('book-images').upload(filePath, file, {
+        const { error } = await bucket.upload(filePath, file, {
             cacheControl: '3600',
-            upsert: true
+            upsert: true,
+            contentType: file.type
         });
         if (error) throw error;
 
-        const { data: urlData } = sb.storage.from('book-images').getPublicUrl(filePath);
-        return urlData.publicUrl;
+        const { data } = bucket.getPublicUrl(filePath);
+        if (!data?.publicUrl) throw new Error('ছবির Public URL পাওয়া যায়নি');
+        return data.publicUrl;
     } catch(e) {
         console.error('Image upload error:', e);
-        showToast('❌ ছবি আপলোড করতে সমস্যা!', 'error');
+        showToast('❌ ছবি আপলোড হয়নি: ' + (e.message || 'Storage error'), 'error');
         return null;
     }
 }
@@ -2784,10 +2797,10 @@ async function addNewBook() {
 
         if (newImageFile) {
             const imageUrl = await uploadImage(newImageFile, bookData.id);
-            if (imageUrl) {
-                await sb.from('book_catalog').update({ image_url: imageUrl }).eq('id', bookData.id);
-                bookData.image_url = imageUrl;
-            }
+            if (!imageUrl) throw new Error('কিতাবের ছবি Storage-এ আপলোড হয়নি; কিতাবটি ছবিসহ সংরক্ষিত হয়নি।');
+            const { error: imageSaveError } = await sb.from('book_catalog').update({ image_url: imageUrl }).eq('id', bookData.id);
+            if (imageSaveError) throw imageSaveError;
+            bookData.image_url = imageUrl;
         }
 
         books.push(bookData);
@@ -2996,7 +3009,8 @@ async function saveBookEdit() {
     try {
         if (editImageFile) {
             const imageUrl = await uploadImage(editImageFile, id);
-            if (imageUrl) updateData.image_url = imageUrl;
+            if (!imageUrl) throw new Error('নতুন ছবি আপলোড হয়নি; আগের ছবি অপরিবর্তিত রাখা হয়েছে।');
+            updateData.image_url = imageUrl;
         }
 
         const { error } = await sb.from('book_catalog').update(updateData).eq('id', id);
@@ -4810,25 +4824,37 @@ function removeEditNewImage() {
 
 async function uploadImage(file, bookId) {
     if (!file) return null;
+    if (!file.type || !file.type.startsWith('image/')) {
+        showToast('শুধু ছবি ফাইল আপলোড করা যাবে!', 'error');
+        return null;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+        showToast('ছবির আকার সর্বোচ্চ ৫ MB হতে পারবে!', 'error');
+        return null;
+    }
+
     const sb = await initSupabase();
     if (!sb) return null;
 
     try {
-        const fileExt = file.name.split('.').pop();
-        const fileName = `${bookId}-${Date.now()}.${fileExt}`;
-        const filePath = `book-images/${fileName}`;
+        const allowedExt = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${allowedExt}`;
+        const filePath = `${bookId}/${fileName}`;
+        const bucket = sb.storage.from('book-images');
 
-        const { error } = await sb.storage.from('book-images').upload(filePath, file, {
+        const { error } = await bucket.upload(filePath, file, {
             cacheControl: '3600',
-            upsert: true
+            upsert: true,
+            contentType: file.type
         });
         if (error) throw error;
 
-        const { data: urlData } = sb.storage.from('book-images').getPublicUrl(filePath);
-        return urlData.publicUrl;
+        const { data } = bucket.getPublicUrl(filePath);
+        if (!data?.publicUrl) throw new Error('ছবির Public URL পাওয়া যায়নি');
+        return data.publicUrl;
     } catch(e) {
         console.error('Image upload error:', e);
-        showToast('❌ ছবি আপলোড করতে সমস্যা!', 'error');
+        showToast('❌ ছবি আপলোড হয়নি: ' + (e.message || 'Storage error'), 'error');
         return null;
     }
 }
@@ -5023,10 +5049,10 @@ async function addNewBook() {
 
         if (newImageFile) {
             const imageUrl = await uploadImage(newImageFile, bookData.id);
-            if (imageUrl) {
-                await sb.from('book_catalog').update({ image_url: imageUrl }).eq('id', bookData.id);
-                bookData.image_url = imageUrl;
-            }
+            if (!imageUrl) throw new Error('কিতাবের ছবি Storage-এ আপলোড হয়নি; কিতাবটি ছবিসহ সংরক্ষিত হয়নি।');
+            const { error: imageSaveError } = await sb.from('book_catalog').update({ image_url: imageUrl }).eq('id', bookData.id);
+            if (imageSaveError) throw imageSaveError;
+            bookData.image_url = imageUrl;
         }
 
         books.push(bookData);
@@ -5235,7 +5261,8 @@ async function saveBookEdit() {
     try {
         if (editImageFile) {
             const imageUrl = await uploadImage(editImageFile, id);
-            if (imageUrl) updateData.image_url = imageUrl;
+            if (!imageUrl) throw new Error('নতুন ছবি আপলোড হয়নি; আগের ছবি অপরিবর্তিত রাখা হয়েছে।');
+            updateData.image_url = imageUrl;
         }
 
         const { error } = await sb.from('book_catalog').update(updateData).eq('id', id);
