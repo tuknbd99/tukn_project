@@ -1244,6 +1244,22 @@ document.getElementById('welcomeMessage')?.addEventListener('click', function(e)
 // ================================================================
 // MEMBER VERIFICATION
 // ================================================================
+// বাংলা/ইংরেজি অঙ্ক এবং 01/880/+880/00880 ফরম্যাট স্বাভাবিকীকরণ।
+function normalizeBanglaPhone(value) {
+    const bn = '০১২৩৪৫৬৭৮৯';
+    let digits = String(value || '').replace(/[০-৯]/g, d => String(bn.indexOf(d)));
+    digits = digits.replace(/\D/g, '');
+    if (digits.startsWith('00880')) digits = '0' + digits.slice(5);
+    else if (digits.startsWith('880')) digits = '0' + digits.slice(3);
+    return digits;
+}
+
+function getPhoneSearchVariants(value) {
+    const phone = normalizeBanglaPhone(value);
+    if (!/^01[3-9]\d{8}$/.test(phone)) return [];
+    return [...new Set([phone, '880' + phone.slice(1), '+880' + phone.slice(1), '00880' + phone.slice(1)])];
+}
+
 async function verifyMember() {
     const input = document.getElementById('verifyInput').value.trim();
     const btn = document.getElementById('verifyBtn');
@@ -1266,17 +1282,39 @@ async function verifyMember() {
     }
 
     try {
-        let query = sb.from('members').select('*');
-        if (input.match(/^01[3-9]\d{8}$/)) {
-            query = query.eq('mobile', input);
+        const normalizedInput = normalizeBanglaPhone(input);
+        const phoneVariants = getPhoneSearchVariants(input);
+        let data = null;
+        let error = null;
+
+        if (phoneVariants.length) {
+            ({ data, error } = await sb.from('members').select('*')
+                .in('mobile', phoneVariants)
+                .eq('status', 'active')
+                .limit(3));
+            if (error) throw error;
+
+            if (!data || data.length === 0) {
+                const suffix = normalizedInput.slice(-10);
+                ({ data, error } = await sb.from('members').select('*')
+                    .ilike('mobile', '%' + suffix)
+                    .eq('status', 'active')
+                    .limit(3));
+                if (error) throw error;
+            }
         } else {
-            query = query.eq('member_id', input);
+            ({ data, error } = await sb.from('members').select('*')
+                .eq('member_id', input)
+                .eq('status', 'active')
+                .limit(3));
+            if (error) throw error;
         }
-        query = query.eq('status', 'active');
 
-        const { data, error } = await query;
-        if (error) throw error;
-
+        if (data && data.length > 1) {
+            const exact = data.filter(m => normalizeBanglaPhone(m.mobile) === normalizedInput);
+            if (exact.length === 1) data = exact;
+            else throw new Error('একই মোবাইল নম্বরে একাধিক সদস্য পাওয়া গেছে। সদস্য আইডি দিয়ে যাচাই করুন।');
+        }
         const member = data?.[0];
 
         if (member) {
