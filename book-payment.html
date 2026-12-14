@@ -755,10 +755,10 @@ async function loadInstallments(orderId) {
 // UPDATE EMI SECTION
 // ============================================================
 function updateEMISection() {
-    const monthlyAmount = currentOrder?.monthly_payment || 0;
-    const paidAmount = allInstallments.filter(i => i.paid).reduce((sum, i) => sum + (i.amount || 0), 0);
-    const totalDue = (currentOrder?.installment_months || 0) * monthlyAmount;
-    const remaining = totalDue - paidAmount;
+    const monthlyAmount = Number(currentOrder?.monthly_payment || 0);
+    const totalDue = allInstallments.reduce((sum, i) => sum + Number(i.amount || 0), 0);
+    const paidAmount = allInstallments.filter(i => i.paid).reduce((sum, i) => sum + Number(i.amount || 0), 0);
+    const remaining = Math.max(0, totalDue - paidAmount);
     const totalLateFee = allInstallments.reduce((sum, i) => sum + (i.late_fee_amount || 0), 0);
     
     document.getElementById('emiMonthly').innerHTML = formatCurrency(monthlyAmount);
@@ -927,11 +927,12 @@ async function generateSlip() {
         const selected = parseInt(document.getElementById('installmentSelect').value);
         if (!selected) { showToast('কিস্তি নির্বাচন করুন!', 'error'); return; }
         installmentNo = selected;
-        amount = currentOrder.monthly_payment || 0;
+        const inst = allInstallments.find(i => i.installment_no === selected);
+        if (!inst || inst.paid) { showToast('এই কিস্তিটি পাওয়া যাচ্ছে না বা ইতিমধ্যে পরিশোধিত!', 'error'); return; }
+        amount = Number(inst.amount || currentOrder.monthly_payment || 0);
         paymentTypeLabel = `কিস্তি #${selected}`;
         
         // Check late fee
-        const inst = allInstallments.find(i => i.installment_no === selected);
         if (inst?.due_date) {
             const due = new Date(inst.due_date);
             const now = new Date();
@@ -1011,24 +1012,9 @@ async function generateSlip() {
             }
         }
         
-        // ✅ কিস্তি পেমেন্ট হলে ইনস্টলমেন্ট আপডেট (নতুন)
-        if (paymentType === 'installment' && installmentNo) {
-            const sb = await initSupabase();
-            if (sb) {
-                const inst = allInstallments.find(i => i.installment_no === installmentNo);
-                if (inst) {
-                    await sb.from('book_installments')
-                        .update({ 
-                            paid: true,
-                            paid_at: new Date().toISOString(),
-                            late_fee_applied: isLate,
-                            late_fee_amount: lateFee
-                        })
-                        .eq('id', inst.id);
-                }
-            }
-        }
-        
+        // কিস্তি paid=true হবে শুধু এডমিন পেমেন্ট অনুমোদন করলে।
+        // এখানে পেমেন্ট pending অবস্থায় জমা হয়, তাই কিস্তির paid অবস্থা পরিবর্তন করা যাবে না।
+
         // Show slip
         document.getElementById('slipNumber').innerHTML = slipNumber;
         document.getElementById('slipStatus').innerHTML = '⏳ বিচারাধীন';
