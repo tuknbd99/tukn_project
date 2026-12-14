@@ -243,6 +243,10 @@
             .book-grid { grid-template-columns: repeat(4, 1fr); }
         }
 
+        .stat-card-custom.is-clickable{cursor:pointer;transition:transform .16s ease,box-shadow .16s ease}
+        .stat-card-custom.is-clickable:hover{transform:translateY(-2px);box-shadow:0 7px 16px rgba(15,23,42,.12)}
+        .stat-card-custom.is-clickable:focus-visible{outline:3px solid #10b981;outline-offset:2px}
+        #bookOrdersContainer,#bookRequestsContainer,#bookPaymentsContainer,#bookSalesReportContainer{overflow-x:auto}
         /* Compact 3D navigation for the two book-management areas */
         .book-management-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:10px;width:fit-content;max-width:100%;margin:10px 0 16px;padding:6px;border:1px solid #dbe5e1;border-radius:14px;background:linear-gradient(180deg,#f8fafc,#edf2f0);box-shadow:inset 0 2px 4px rgba(15,23,42,.06)}
         .book-management-tab{display:inline-flex;flex-direction:row;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:9px 16px;border:1px solid #cbd5e1;border-radius:10px;background:linear-gradient(180deg,#fff 0%,#e8eef0 100%);color:#475569;text-align:center;white-space:nowrap;cursor:pointer;box-shadow:0 3px 0 #cbd5e1,0 5px 9px rgba(15,23,42,.10);transition:transform .16s ease,box-shadow .16s ease,background .16s ease}
@@ -348,9 +352,13 @@
                     <div class="number" id="statTotalStock">০</div>
                     <div class="label">📦 মোট স্টক</div>
                 </div>
-                <div class="stat-card-custom red">
+                <div class="stat-card-custom red is-clickable" role="button" tabindex="0" title="কম স্টকের কিতাব দেখুন" onclick="applyQuickFilter('low-stock')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();applyQuickFilter('low-stock')}">
                     <div class="number" id="statLowStockCount">০</div>
                     <div class="label">⚠️ কম স্টক</div>
+                </div>
+                <div class="stat-card-custom orange is-clickable" role="button" tabindex="0" title="স্টক শেষ কিতাব দেখুন" onclick="applyQuickFilter('out-of-stock')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();applyQuickFilter('out-of-stock')}">
+                    <div class="number" id="statOutOfStockCount">০</div>
+                    <div class="label">⛔ স্টক শেষ</div>
                 </div>
             </div>
 
@@ -393,7 +401,7 @@
 
             <!-- ✅ Search & Filter -->
             <div class="search-filter-bar book-tab-panel active" data-book-tab="books">
-                <input type="text" id="searchInput" class="search-input" placeholder="🔍 কিতাবের নাম বা কোড দিয়ে সার্চ করুন..." oninput="debouncedFilterBooks()">
+                <input type="text" id="searchInput" class="search-input" placeholder="🔍 নাম, কোড, জামাত, লাইব্রেরী বা ছাপার ধরন দিয়ে খুঁজুন..." oninput="debouncedFilterBooks()">
 
                 <select id="filterCategory" class="filter-select" onchange="filterBooks()">
                     <option value="">সব জামাত</option>
@@ -487,7 +495,7 @@
                 </select>
                 <button onclick="loadBookPayments()" class="btn btn-sm btn-outline"><i class="fas fa-sync-alt"></i> রিফ্রেশ</button>
             </div>
-            <div id="bookPaymentsContainer" class="book-tab-panel" data-book-tab="sales" style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:.5rem;padding:1rem;margin-bottom:1.5rem" style="max-height:440px;overflow:auto">
+            <div id="bookPaymentsContainer" class="book-tab-panel" data-book-tab="sales" style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:.5rem;padding:1rem;margin-bottom:1.5rem;max-height:440px;overflow:auto">
                 <div class="text-center text-gray-400 py-4">পেমেন্ট লোড হচ্ছে...</div>
             </div>
 
@@ -1835,25 +1843,23 @@ function populateCategorySelects() {
 function updateStats() {
     const realBooks = books.filter(b => !b.is_dummy);
     const totalBooks = realBooks.length;
-
-    let totalStock = 0;
-    let lowStockCount = 0;
+    let totalStock = 0, lowStockCount = 0, outOfStockCount = 0;
     realBooks.forEach(book => {
-        const s = parseInt(book.stock) || 0;
-        totalStock += s;
-        if (s < 5 && s > 0) lowStockCount++;
+        const stock = Math.max(0, parseInt(book.stock, 10) || 0);
+        totalStock += stock;
+        if (stock === 0) outOfStockCount++;
+        else if (stock < 5) lowStockCount++;
     });
-
     const setText = (id, val) => {
         const el = document.getElementById(id);
-        if (el) el.textContent = val;
+        if (el) el.textContent = Number(val || 0).toLocaleString('bn-BD');
     };
-
     setText('statTotalBooks', totalBooks);
     setText('statTotalCategories', categories ? categories.length : 0);
     setText('statTotalLibraries', libraries ? libraries.length : 0);
     setText('statTotalStock', totalStock);
     setText('statLowStockCount', lowStockCount);
+    setText('statOutOfStockCount', outOfStockCount);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1993,9 +1999,17 @@ function filterBooks() {
     filteredBooks = books.filter(book => {
         let matchSearch = true;
         if (searchText) {
-            const nameMatch = book.name ? book.name.toLowerCase().includes(searchText) : false;
-            const codeMatch = book.book_code ? book.book_code.toLowerCase().includes(searchText) : false;
-            matchSearch = nameMatch || codeMatch;
+            // Search across common catalogue details, not only title and code.
+            const searchableFields = [
+                book.name, book.book_code, book.category, book.library,
+                book.print_type, book.medium, book.ibarət_type, book.ibar at_type,
+                book.ibar at, book.color_type, book.description, book.author
+            ];
+            const normalizedSearch = searchText.toLocaleLowerCase('bn');
+            matchSearch = searchableFields.some(value =>
+                value !== null && value !== undefined &&
+                String(value).toLocaleLowerCase('bn').includes(normalizedSearch)
+            );
         }
 
         let matchCategory = true;
