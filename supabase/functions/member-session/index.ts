@@ -452,5 +452,186 @@ Deno.serve(async (req) => {
     return jsonResponse({ success: true, payments: data || [] }, 201, cors);
   }
 
+
+  // Book orders: all reads are scoped to the signed-in member on the server.
+  if (body.action === "list-book-orders") {
+    const requestedOrderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
+    let query = adminClient
+      .from("book_orders")
+      .select("id,order_id,member_id,student_name,class,books,total_price,down_payment,down_payment_paid,installment_months,monthly_payment,submitted_at,total_paid,remaining,payment_status,delivery_method,delivery_charge,delivery_info,status")
+      .eq("member_id", memberId)
+      .order("submitted_at", { ascending: false });
+    if (requestedOrderId) query = query.eq("order_id", requestedOrderId);
+    const { data, error } = await query;
+    if (error) {
+      console.error("Member book-order lookup failed:", error.message);
+      return jsonResponse({ error: "অর্ডার তথ্য লোড করা যায়নি" }, 500, cors);
+    }
+    return jsonResponse({ orders: data || [] }, 200, cors);
+  }
+
+  if (body.action === "list-book-installments") {
+    const orderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
+    if (!orderId) return jsonResponse({ error: "অর্ডার আইডি প্রয়োজন" }, 400, cors);
+    const { data: ownedOrder, error: ownedOrderError } = await adminClient
+      .from("book_orders")
+      .select("order_id")
+      .eq("order_id", orderId)
+      .eq("member_id", memberId)
+      .maybeSingle();
+    if (ownedOrderError) {
+      console.error("Book-order ownership check failed:", ownedOrderError.message);
+      return jsonResponse({ error: "অর্ডার যাচাই করা যায়নি" }, 500, cors);
+    }
+    if (!ownedOrder) return jsonResponse({ error: "এই অর্ডারটি আপনার অ্যাকাউন্টের নয়" }, 403, cors);
+    const { data, error } = await adminClient
+      .from("book_installments")
+      .select("id,order_id,installment_no,amount,due_date,paid,paid_at,late_fee_amount,late_fee_applied,payment_id")
+      .eq("order_id", orderId)
+      .order("installment_no", { ascending: true });
+    if (error) {
+      console.error("Book-installment lookup failed:", error.message);
+      return jsonResponse({ error: "কিস্তির তথ্য লোড করা যায়নি" }, 500, cors);
+    }
+    return jsonResponse({ installments: data || [] }, 200, cors);
+  }
+
+  if (body.action === "submit-book-payment") {
+    const orderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
+    const paymentType = body.payment_type === "down_payment" ? "down_payment" :
+      body.payment_type === "installment" ? "installment" : "";
+    const method = typeof body.payment_method === "string" ? body.payment_method : "";
+    const installmentNo = Number(body.installment_no);
+    const details = body.payment_details && typeof body.payment_details === "object" &&
+      !Array.isArray(body.payment_details) ? body.payment_details as Record<string, unknown> : {};
+    const allowedMethods = new Set(["bKash", "Nagad", "Rocket", "bank", "cash"]);
+    if (!orderId || !paymentType || !allowedMethods.has(method)) {
+      return jsonResponse({ error: "পেমেন্টের তথ্য সঠিক নয়" }, 400, cors);
+    }
+
+    const { data: order, error: orderError } = await adminClient
+      .from("book_orders")
+      .select("order_id,member_id,total_price,down_payment,down_payment_paid,monthly_payment,installment_months")
+      .eq("order_id", orderId)
+      .eq("member_id", memberId)
+      .maybeSingle();
+    if (orderError) {
+      console.error("Book-payment order lookup failed:", orderError.message);
+      return jsonResponse({ error: "অর্ডার যাচাই করা যায়নি" }, 500, cors);
+    }
+    if (!order) return jsonResponse({ error: "এই অর্ডারটি আপনার অ্যাকাউন্টের নয়" }, 403, cors);
+
+    if (["bKash", "Nagad", "Rocket"].includes(method) &&
+        (!String(details.sender_mobile || "").trim() || !String(details.transaction_id || "").trim())) {
+      return jsonResponse({ error: "সেন্ডার নম্বর ও ট্রানজেকশন আইডি প্রয়োজন" }, 400, cors);
+    }
+    if (method === "bank" && ["bank_name", "branch_name", "account_number", "account_name"]
+      .some((key) => !String(details[key] || "").trim())) {
+      return jsonResponse({ error: "ব্যাংকের সকল তথ্য পূরণ করুন" }, 400, cors);
+    }
+    if (method === "cash" && ["receiver_name", "receiver_id", "receiver_mobile"]
+      .some((key) => !String(details[key] || "").trim())) {
+      return jsonResponse({ error: "ক্যাশ পেমেন্টের গ্রহীতার সকল তথ্য দিন" }, 400, cors);
+    }
+
+    let expectedAmount = 0;
+    let lateFee = 0;
+    let isLate = false;
+    if (paymentType === "down_payment") {
+      if (order.down_payment_paid) {
+        return jsonResponse({ error: "ডাউন পেমেন্ট ইতিমধ্যে অনুমোদিত হয়েছে" }, 409, cors);
+      }
+      expectedAmount = Number(order.down_payment || Math.round(Number(order.total_price || 0) / 3));
+    } else {
+      if (!Number.isInteger(installmentNo) || installmentNo < 1 ||
+          installmentNo > Number(order.installment_months || 0)) {
+        return jsonResponse({ error: "কিস্তি নম্বর সঠিক নয়" }, 400, cors);
+      }
+      const { data: installment, error: installmentError } = await adminClient
+        .from("book_installments")
+        .select("installment_no,amount,due_date,paid")
+        .eq("order_id", orderId)
+        .eq("installment_no", installmentNo)
+        .maybeSingle();
+      if (installmentError) {
+        console.error("Installment validation failed:", installmentError.message);
+        return jsonResponse({ error: "কিস্তি যাচাই করা যায়নি" }, 500, cors);
+      }
+      if (!installment || installment.paid) {
+        return jsonResponse({ error: "কিস্তিটি পাওয়া যায়নি অথবা ইতিমধ্যে পরিশোধিত" }, 409, cors);
+      }
+      expectedAmount = Number(installment.amount || order.monthly_payment || 0);
+      if (installment.due_date) {
+        const due = new Date(String(installment.due_date) + "T00:00:00Z").getTime();
+        const now = Date.now();
+        if (now > due) {
+          const overdueMonths = Math.floor((now - due) / (30 * 24 * 60 * 60 * 1000));
+          if (overdueMonths > 0) {
+            lateFee = Math.round(expectedAmount * 0.02 * overdueMonths);
+            isLate = true;
+          }
+        }
+      }
+      expectedAmount += lateFee;
+    }
+
+    if (!Number.isFinite(expectedAmount) || expectedAmount <= 0) {
+      return jsonResponse({ error: "পরিশোধযোগ্য পরিমাণ নির্ধারণ করা যায়নি" }, 400, cors);
+    }
+    const submittedAmount = Number(body.amount);
+    if (!Number.isFinite(submittedAmount) || Math.abs(submittedAmount - expectedAmount) > 0.01) {
+      return jsonResponse({ error: "সার্ভার নির্ধারিত পরিশোধযোগ্য পরিমাণের সঙ্গে মিল নেই। পেজটি রিফ্রেশ করে আবার চেষ্টা করুন।" }, 409, cors);
+    }
+
+    let duplicateQuery = adminClient
+      .from("book_payments")
+      .select("id,status")
+      .eq("order_id", orderId)
+      .eq("payment_type", paymentType)
+      .in("status", ["pending", "approved"]);
+    if (paymentType === "installment") duplicateQuery = duplicateQuery.eq("installment_no", installmentNo);
+    const { data: duplicates, error: duplicateError } = await duplicateQuery.limit(1);
+    if (duplicateError) {
+      console.error("Duplicate book-payment check failed:", duplicateError.message);
+      return jsonResponse({ error: "আগের পেমেন্ট যাচাই করা যায়নি" }, 500, cors);
+    }
+    if (duplicates?.length) {
+      return jsonResponse({ error: "এই পেমেন্টটি ইতিমধ্যে জমা হয়েছে বা অনুমোদনের অপেক্ষায় আছে" }, 409, cors);
+    }
+
+    const slipNumber = `BK${Date.now()}${crypto.randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+    const row: Record<string, unknown> = {
+      order_id: orderId,
+      member_id: memberId,
+      amount: expectedAmount,
+      payment_method: method,
+      payment_type: paymentType,
+      slip_number: slipNumber,
+      payment_date: new Date().toISOString(),
+      status: "pending",
+      installment_no: paymentType === "installment" ? installmentNo : null,
+      is_late: isLate,
+      late_fee: lateFee,
+      note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : null,
+    };
+    const optionalFields = ["sender_mobile", "transaction_id", "bank_name", "branch_name",
+      "account_number", "account_name", "receiver_name", "receiver_id", "receiver_mobile"];
+    for (const key of optionalFields) {
+      if (typeof details[key] === "string" && String(details[key]).trim()) {
+        row[key] = String(details[key]).trim().slice(0, 200);
+      }
+    }
+    const { data: payment, error: insertError } = await adminClient
+      .from("book_payments")
+      .insert(row)
+      .select("id,order_id,member_id,amount,payment_method,payment_type,slip_number,payment_date,status,installment_no,is_late,late_fee")
+      .single();
+    if (insertError) {
+      console.error("Book-payment submission failed:", insertError.message);
+      return jsonResponse({ error: "পেমেন্ট জমা দেওয়া যায়নি" }, 400, cors);
+    }
+    return jsonResponse({ success: true, payment }, 201, cors);
+  }
+
   return jsonResponse({ error: "Unsupported action" }, 400, cors);
 });
