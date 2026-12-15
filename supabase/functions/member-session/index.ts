@@ -458,7 +458,7 @@ Deno.serve(async (req) => {
     const requestedOrderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
     let query = adminClient
       .from("book_orders")
-      .select("id,order_id,member_id,student_name,class,books,total_price,down_payment,down_payment_paid,installment_months,monthly_payment,submitted_at,total_paid,remaining,payment_status,delivery_method,delivery_charge,delivery_info,status")
+      .select("id,order_id,member_id,student_name,class,books,total_price,down_payment,down_payment_paid,installment_months,monthly_payment,submitted_at,total_paid,remaining,payment_status,delivery_method,delivery_charge,delivery_info")
       .eq("member_id", memberId)
       .order("submitted_at", { ascending: false });
     if (requestedOrderId) query = query.eq("order_id", requestedOrderId);
