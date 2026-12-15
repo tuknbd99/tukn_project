@@ -522,6 +522,32 @@ async function initSupabase() {
     }
 }
 
+function getBookMemberSession() {
+    for (const store of [sessionStorage, localStorage]) {
+        try {
+            const raw = store.getItem('tukn_logged_member');
+            if (!raw) continue;
+            const member = JSON.parse(raw);
+            if (member?.loggedIn && member?.member_session_token && member?.member_id) return member;
+        } catch (_) {}
+    }
+    return null;
+}
+
+async function callMemberBookAction(action, payload = {}) {
+    const sb = await initSupabase();
+    if (!sb) throw new Error('সার্ভারের সঙ্গে সংযোগ করা যায়নি');
+    const member = getBookMemberSession();
+    if (!member) throw new Error('সদস্য হিসেবে লগইন করুন। লগইন পেজে ফিরে গিয়ে আবার চেষ্টা করুন।');
+    const { data, error } = await sb.functions.invoke('member-session', {
+        body: { action, ...payload },
+        headers: { 'x-member-session': member.member_session_token }
+    });
+    if (error) throw new Error(data?.error || error.message || 'অনুরোধ সম্পন্ন হয়নি');
+    if (data?.error) throw new Error(data.error);
+    return data;
+}
+
 // ============================================================
 // TOAST
 // ============================================================
@@ -566,37 +592,36 @@ async function searchOrder() {
     const searchTerm = document.getElementById('searchInput').value.trim();
     if (!searchTerm) { showToast('অর্ডার আইডি বা মোবাইল দিন!', 'error'); return; }
     
-    const sb = await initSupabase();
-    if (!sb) { showToast('সার্ভার সংযোগ সমস্যা!', 'error'); return; }
-    
+    const resultDiv = document.getElementById('searchResult');
     try {
-        let query = sb.from('book_orders').select('*');
-        if (searchTerm.startsWith('ORD-')) {
-            query = query.eq('order_id', searchTerm);
-        } else {
-            query = query.or(`member_id.eq.${searchTerm},mobile.eq.${searchTerm}`);
+        const memberSession = getBookMemberSession();
+        if (!memberSession) throw new Error('কিতাবের পেমেন্ট করতে সদস্য হিসেবে লগইন করুন।');
+        if (!searchTerm.startsWith('ORD-') &&
+            searchTerm !== String(memberSession.member_id) &&
+            searchTerm !== String(memberSession.mobile || '')) {
+            throw new Error('নিজের অর্ডার আইডি, সদস্য আইডি অথবা লগইনকৃত মোবাইল নম্বর দিন।');
         }
-        const { data, error } = await query;
-        
-        const resultDiv = document.getElementById('searchResult');
-        
-        if (error || !data || data.length === 0) {
-            resultDiv.innerHTML = `<i class="fas fa-exclamation-circle text-red-600"></i> অর্ডার পাওয়া যায়নি!`;
+        const response = await callMemberBookAction(
+            'list-book-orders',
+            searchTerm.startsWith('ORD-') ? { order_id: searchTerm } : {}
+        );
+        const orders = response.orders || [];
+        const order = searchTerm.startsWith('ORD-')
+            ? orders.find(item => item.order_id === searchTerm)
+            : orders[0];
+
+        if (!order) {
+            resultDiv.innerHTML = '<i class="fas fa-exclamation-circle text-red-600"></i> আপনার কোনো অর্ডার পাওয়া যায়নি!';
             resultDiv.className = 'bg-red-50 p-3 rounded-lg text-sm text-red-700';
             resultDiv.classList.remove('hidden');
             document.getElementById('orderInfo').classList.add('hidden');
             document.getElementById('paymentForm').style.display = 'none';
-            showToast('অর্ডার পাওয়া যায়নি!', 'error');
+            showToast('আপনার অর্ডার পাওয়া যায়নি!', 'error');
             return;
         }
-        
-        const order = data[0];
         currentOrder = order;
-        
-        // Member info
-        const { data: member } = await sb.from('members').select('*').eq('member_id', order.member_id).single();
-        currentMember = member;
-        
+        currentMember = memberSession;
+
         // Display order info
         document.getElementById('displayOrderId').innerHTML = order.order_id || 'N/A';
         document.getElementById('displayMemberName').innerHTML = order.student_name || 'N/A';
@@ -715,26 +740,13 @@ function selectPaymentType(type) {
 // LOAD INSTALLMENTS
 // ============================================================
 async function loadInstallments(orderId) {
-    const sb = await initSupabase();
-    if (!sb) return;
-    
     try {
-        const { data, error } = await sb
-            .from('book_installments')
-            .select('*')
-            .eq('order_id', orderId)
-            .order('installment_no', { ascending: true });
-        
-        if (error) throw error;
-        
-        allInstallments = data || [];
+        const response = await callMemberBookAction('list-book-installments', { order_id: orderId });
+        allInstallments = response.installments || [];
         const select = document.getElementById('installmentSelect');
         const totalInstallments = currentOrder?.installment_months || 0;
-        
         select.innerHTML = '<option value="">-- নির্বাচন করুন --</option>';
-        
         const paidNos = allInstallments.filter(i => i.paid).map(i => i.installment_no);
-        
         for (let i = 1; i <= totalInstallments; i++) {
             const paid = paidNos.includes(i);
             const option = document.createElement('option');
@@ -743,11 +755,10 @@ async function loadInstallments(orderId) {
             option.disabled = paid;
             select.appendChild(option);
         }
-        
         updateEMISection();
-        
     } catch(e) {
         console.error('Load installments error:', e);
+        showToast(e.message || 'কিস্তির তথ্য লোড করা যায়নি', 'error');
     }
 }
 
@@ -988,11 +999,9 @@ async function generateSlip() {
     btn.disabled = true;
     
     try {
-        const now = new Date();
-        const slipNumber = generateSlipNumber();
-        
-        // Save to Supabase
-        await savePaymentToSupabase(amount, method, paymentDetails, slipNumber, paymentTypeLabel, installmentNo, isLate, lateFee);
+        // Server validates ownership, payable amount and duplicate submissions.
+        const savedPayment = await savePaymentToSupabase(amount, method, paymentDetails, null, paymentTypeLabel, installmentNo, isLate, lateFee);
+        const slipNumber = savedPayment.slip_number;
         
         // ডাউন পেমেন্টও pending অবস্থায় জমা হয়।
         // এডমিন অনুমোদন না করা পর্যন্ত down_payment_paid পরিবর্তন করা যাবে না।
@@ -1176,52 +1185,16 @@ function buildSlipHTML(slipNumber, amount, method, details, paymentTypeLabel, in
 // SAVE PAYMENT TO SUPABASE
 // ============================================================
 async function savePaymentToSupabase(amount, method, details, slipNumber, paymentTypeLabel, installmentNo, isLate, lateFee) {
-    const sb = await initSupabase();
-    if (!sb) throw new Error('Supabase client not initialized');
-    
-    const paymentData = {
+    const response = await callMemberBookAction('submit-book-payment', {
         order_id: currentOrder.order_id,
-        member_id: currentOrder.member_id,
-        amount: amount,
-        payment_method: method,
+        amount,
         payment_type: paymentTypeLabel === 'ডাউন পেমেন্ট' ? 'down_payment' : 'installment',
-        installment_no: installmentNo || null,
-        slip_number: slipNumber,
-        status: 'pending',
-        payment_date: new Date().toISOString(),
-        is_late: isLate || false,
-        late_fee: lateFee || 0
-    };
-    
-    // Method specific fields
-    if (method === 'bKash' || method === 'Nagad' || method === 'Rocket') {
-        paymentData.sender_mobile = details.sender_mobile;
-        paymentData.transaction_id = details.transaction_id;
-    } else if (method === 'bank') {
-        paymentData.bank_name = details.bank_name;
-        paymentData.branch_name = details.branch_name;
-        paymentData.account_number = details.account_number;
-        paymentData.account_name = details.account_name;
-    } else if (method === 'cash') {
-        paymentData.receiver_name = details.receiver_name;
-        paymentData.receiver_id = details.receiver_id;
-        paymentData.receiver_mobile = details.receiver_mobile;
-    }
-    
-    console.log('📤 Saving payment:', paymentData);
-    
-    const { data, error } = await sb
-        .from('book_payments')
-        .insert([paymentData])
-        .select();
-    
-    if (error) {
-        console.error('❌ Save error:', error);
-        throw new Error(error.message);
-    }
-    
-    console.log('✅ Payment saved:', data);
-    return data;
+        installment_no: installmentNo,
+        payment_method: method,
+        payment_details: details
+    });
+    if (!response.payment) throw new Error('পেমেন্ট রেকর্ড নিশ্চিত করা যায়নি');
+    return response.payment;
 }
 
 // ============================================================
