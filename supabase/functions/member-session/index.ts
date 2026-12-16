@@ -239,13 +239,13 @@ Deno.serve(async (req) => {
 
     if (body.action === "admin-book-search-orders") {
       const term = typeof body.search === "string" ? body.search.trim() : "";
-      const digits = term.replace(/\\D/g, "");
+      const digits = term.replace(/\D/g, "");
       if (!term || term.length > 80) return jsonResponse({ error: "সঠিক অনুসন্ধান লিখুন" }, 400, cors);
       const found = new Map<string, any>();
       const addRows = (rows: any[] | null) => (rows || []).forEach((row) => found.set(String(row.order_id || row.id), row));
       const exactOrder = await adminClient.from("book_orders").select("*").eq("order_id", term).limit(10);
       if (!exactOrder.error) addRows(exactOrder.data);
-      if (/^\\d+$/.test(term)) {
+      if (/^\d+$/.test(term)) {
         const numericId = await adminClient.from("book_orders").select("*").eq("id", Number(term)).limit(10);
         if (!numericId.error) addRows(numericId.data);
       }
