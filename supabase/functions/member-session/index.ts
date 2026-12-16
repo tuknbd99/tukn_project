@@ -160,6 +160,189 @@ Deno.serve(async (req) => {
     }, 200, cors);
   }
 
+
+  // Admin-only book-payment actions use the authenticated Supabase user.
+  // The service-role client is used only after checking the user's admin row and permission.
+  if (typeof body.action === "string" && body.action.startsWith("admin-book-")) {
+    const authorization = req.headers.get("Authorization") || "";
+    const accessToken = authorization.replace(/^Bearer\\s+/i, "").trim();
+    if (!accessToken) return jsonResponse({ error: "এডমিন সেশন পাওয়া যায়নি" }, 401, cors);
+    const { data: authResult, error: authError } = await adminClient.auth.getUser(accessToken);
+    const authUser = authResult?.user;
+    if (authError || !authUser) return jsonResponse({ error: "এডমিন পরিচয় যাচাই করা যায়নি" }, 401, cors);
+
+    const { data: admin, error: adminError } = await adminClient
+      .from("admins")
+      .select("auth_user_id,full_name,username,role,status,permissions")
+      .eq("auth_user_id", authUser.id)
+      .maybeSingle();
+    if (adminError || !admin || admin.status !== "active") {
+      return jsonResponse({ error: "সক্রিয় এডমিন অ্যাকাউন্ট প্রয়োজন" }, 403, cors);
+    }
+    const role = String(admin.role || "").toLowerCase();
+    const isSuperAdmin = ["super_admin", "superadmin", "সুপার অ্যাডমিন", "সুপার এডমিন"].includes(role);
+    const permissions = admin.permissions && typeof admin.permissions === "object" ? admin.permissions : {};
+    if (!isSuperAdmin && permissions.bookPayments !== true) {
+      return jsonResponse({ error: "কিতাবের পেমেন্ট আদায়/অনুমোদনের অনুমতি নেই" }, 403, cors);
+    }
+    const adminName = String(admin.full_name || admin.username || "এডমিন");
+
+    const refreshOrderTotals = async (orderId: string) => {
+      const { data: approved, error: approvedError } = await adminClient
+        .from("book_payments")
+        .select("amount,payment_type")
+        .eq("order_id", orderId)
+        .eq("status", "approved");
+      if (approvedError) throw approvedError;
+      const totalPaid = (approved || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+      const downPaid = (approved || [])
+        .filter((row) => row.payment_type === "down_payment")
+        .reduce((sum, row) => sum + Number(row.amount || 0), 0);
+      const { data: order, error: orderError } = await adminClient
+        .from("book_orders")
+        .select("total_price,down_payment")
+        .eq("order_id", orderId)
+        .maybeSingle();
+      if (orderError || !order) throw orderError || new Error("অর্ডার পাওয়া যায়নি");
+      const totalPrice = Number(order.total_price || 0);
+      const remaining = Math.max(0, Math.round((totalPrice - totalPaid) * 100) / 100);
+      const { error: updateError } = await adminClient
+        .from("book_orders")
+        .update({
+          total_paid: Math.round(totalPaid * 100) / 100,
+          remaining,
+          payment_status: remaining <= 0.009 ? "paid" : totalPaid > 0 ? "partial" : "unpaid",
+          down_payment_paid: downPaid + 0.009 >= Number(order.down_payment || 0),
+          updated_at: new Date().toISOString()
+        })
+        .eq("order_id", orderId);
+      if (updateError) throw updateError;
+      return { total_paid: totalPaid, remaining };
+    };
+
+    if (body.action === "admin-book-list-payments") {
+      const status = typeof body.status === "string" ? body.status : "all";
+      let query = adminClient.from("book_payments").select("*").order("payment_date", { ascending: false }).limit(500);
+      if (["pending", "approved", "rejected"].includes(status)) query = query.eq("status", status);
+      const { data, error } = await query;
+      if (error) return jsonResponse({ error: "পেমেন্ট তালিকা লোড করা যায়নি" }, 500, cors);
+      return jsonResponse({ payments: data || [] }, 200, cors);
+    }
+
+    if (body.action === "admin-book-collect") {
+      const orderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
+      const amount = Number(body.amount);
+      const method = typeof body.payment_method === "string" ? body.payment_method : "";
+      const paymentType = body.payment_type === "down_payment" ? "down_payment" :
+        body.payment_type === "installment" ? "installment" : "";
+      const installmentNo = Number(body.installment_no);
+      const allowedMethods = new Set(["cash", "bKash", "Nagad", "Rocket", "bank"]);
+      if (!orderId || !Number.isFinite(amount) || amount <= 0 || !allowedMethods.has(method) || !paymentType) {
+        return jsonResponse({ error: "আদায়ের তথ্য সঠিক নয়" }, 400, cors);
+      }
+      const { data: order, error: orderError } = await adminClient
+        .from("book_orders")
+        .select("order_id,member_id,total_price,down_payment")
+        .eq("order_id", orderId)
+        .maybeSingle();
+      if (orderError || !order) return jsonResponse({ error: "অর্ডার পাওয়া যায়নি" }, 404, cors);
+      if (paymentType === "installment" && (!Number.isInteger(installmentNo) || installmentNo < 1)) {
+        return jsonResponse({ error: "কিস্তি নম্বর নির্বাচন করুন" }, 400, cors);
+      }
+      if (paymentType === "installment") {
+        const { data: inst, error: instError } = await adminClient
+          .from("book_installments")
+          .select("amount,paid")
+          .eq("order_id", orderId)
+          .eq("installment_no", installmentNo)
+          .maybeSingle();
+        if (instError || !inst) return jsonResponse({ error: "কিস্তির তথ্য পাওয়া যায়নি" }, 404, cors);
+        if (inst.paid) return jsonResponse({ error: "কিস্তিটি ইতিমধ্যে পরিশোধিত" }, 409, cors);
+      }
+      const { data: approved, error: paidError } = await adminClient
+        .from("book_payments").select("amount").eq("order_id", orderId).eq("status", "approved");
+      if (paidError) return jsonResponse({ error: "আগের আদায়ের হিসাব যাচাই করা যায়নি" }, 500, cors);
+      const paid = (approved || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+      const remaining = Math.max(0, Number(order.total_price || 0) - paid);
+      if (amount > remaining + 0.009) return jsonResponse({ error: "আদায়ের পরিমাণ অর্ডারের বকেয়ার চেয়ে বেশি" }, 400, cors);
+
+      const paymentDate = new Date().toISOString();
+      const slipNumber = `BK-ADM-${Date.now()}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+      const { data: payment, error: insertError } = await adminClient
+        .from("book_payments")
+        .insert({
+          order_id: orderId, member_id: order.member_id, amount: Math.round(amount * 100) / 100,
+          payment_method: method, payment_type: paymentType,
+          installment_no: paymentType === "installment" ? installmentNo : null,
+          slip_number: slipNumber, payment_date: paymentDate, status: "approved",
+          approved_at: paymentDate, approved_by: adminName, receiver_name: adminName,
+          receiver_id: authUser.id, note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "এডমিন কর্তৃক সরাসরি আদায়"
+        })
+        .select("*").single();
+      if (insertError) return jsonResponse({ error: "আদায়ের রেকর্ড সংরক্ষণ করা যায়নি" }, 400, cors);
+
+      if (paymentType === "installment") {
+        const { data: installment, error: readInstError } = await adminClient
+          .from("book_installments").select("amount").eq("order_id", orderId).eq("installment_no", installmentNo).maybeSingle();
+        if (readInstError) return jsonResponse({ error: "কিস্তির হিসাব পড়া যায়নি" }, 500, cors);
+        const { data: installmentPayments, error: ipError } = await adminClient
+          .from("book_payments").select("amount").eq("order_id", orderId).eq("installment_no", installmentNo)
+          .eq("payment_type", "installment").eq("status", "approved");
+        if (ipError) return jsonResponse({ error: "কিস্তির পেমেন্ট হিসাব করা যায়নি" }, 500, cors);
+        const installmentPaid = (installmentPayments || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+        if (installmentPaid + 0.009 >= Number(installment?.amount || 0)) {
+          const { error: markError } = await adminClient.from("book_installments")
+            .update({ paid: true, paid_at: paymentDate, payment_id: payment.id })
+            .eq("order_id", orderId).eq("installment_no", installmentNo);
+          if (markError) return jsonResponse({ error: "কিস্তি পরিশোধিত হিসেবে চিহ্নিত করা যায়নি" }, 500, cors);
+        }
+      }
+      const totals = await refreshOrderTotals(orderId);
+      return jsonResponse({ success: true, payment, totals }, 201, cors);
+    }
+
+    if (body.action === "admin-book-approve" || body.action === "admin-book-reject") {
+      const paymentId = Number(body.payment_id);
+      if (!Number.isInteger(paymentId) || paymentId <= 0) return jsonResponse({ error: "পেমেন্ট আইডি সঠিক নয়" }, 400, cors);
+      const { data: payment, error: paymentError } = await adminClient
+        .from("book_payments").select("*").eq("id", paymentId).maybeSingle();
+      if (paymentError || !payment) return jsonResponse({ error: "পেমেন্ট পাওয়া যায়নি" }, 404, cors);
+      if (payment.status !== "pending") return jsonResponse({ error: "শুধু অপেক্ষমাণ পেমেন্ট অনুমোদন বা বাতিল করা যাবে" }, 409, cors);
+      const now = new Date().toISOString();
+      const patch = body.action === "admin-book-approve"
+        ? { status: "approved", approved_at: now, approved_by: adminName }
+        : { status: "rejected", rejected_at: now, rejected_by: adminName,
+            reject_reason: typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : "এডমিন কর্তৃক বাতিল" };
+      const { error: updateError } = await adminClient.from("book_payments").update(patch).eq("id", paymentId).eq("status", "pending");
+      if (updateError) return jsonResponse({ error: "পেমেন্টের অবস্থা পরিবর্তন করা যায়নি" }, 400, cors);
+      if (body.action === "admin-book-approve" && payment.order_id) {
+        if (payment.payment_type === "installment" && payment.installment_no) {
+          const { data: inst, error: instError } = await adminClient.from("book_installments")
+            .select("amount").eq("order_id", payment.order_id).eq("installment_no", payment.installment_no).maybeSingle();
+          if (instError) return jsonResponse({ error: "কিস্তির তথ্য যাচাই করা যায়নি" }, 500, cors);
+          const { data: instPayments, error: instPaymentsError } = await adminClient.from("book_payments")
+            .select("amount").eq("order_id", payment.order_id).eq("installment_no", payment.installment_no)
+            .eq("payment_type", "installment").eq("status", "approved");
+          if (instPaymentsError) return jsonResponse({ error: "কিস্তির পেমেন্ট হিসাব করা যায়নি" }, 500, cors);
+          const instPaid = (instPayments || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+          if (inst && instPaid + 0.009 >= Number(inst.amount || 0)) {
+            const { error: markError } = await adminClient.from("book_installments")
+              .update({ paid: true, paid_at: now, payment_id: paymentId })
+              .eq("order_id", payment.order_id).eq("installment_no", payment.installment_no);
+            if (markError) return jsonResponse({ error: "কিস্তি পরিশোধিত হিসেবে চিহ্নিত করা যায়নি" }, 500, cors);
+          }
+        }
+        const totals = await refreshOrderTotals(payment.order_id);
+        return jsonResponse({ success: true, totals }, 200, cors);
+      }
+      if (payment.order_id && body.action === "admin-book-reject") {
+        return jsonResponse({ success: true }, 200, cors);
+      }
+      return jsonResponse({ success: true }, 200, cors);
+    }
+    return jsonResponse({ error: "Unsupported admin book-payment action" }, 400, cors);
+  }
+
   // Every action below requires a valid server-signed member token.
   const token = req.headers.get("x-member-session") || "";
   const memberId = await verifyToken(token, signingSecret);
