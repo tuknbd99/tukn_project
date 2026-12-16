@@ -720,6 +720,11 @@
                         <i class="fas fa-check-circle mr-1"></i> নির্বাচিত: <span id="instDisplayText"></span>
                     </div>
 
+                    <div class="mt-3">
+                        <label class="form-label text-xs" for="firstInstallmentDate">প্রথম কিস্তির নির্ধারিত তারিখ <span class="required">*</span></label>
+                        <input type="date" id="firstInstallmentDate" class="form-control" min="2026-12-16">
+                        <p class="text-xs text-gray-500 mt-1">এই তারিখ থেকে পরবর্তী মাসগুলোর কিস্তির তারিখ স্বয়ংক্রিয়ভাবে নির্ধারিত হবে।</p>
+                    </div>
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
                         <div class="summary-box">
                             <div class="text-xs text-gray-500">বাকি (কিস্তি)</div>
@@ -945,6 +950,17 @@ let lastOrderData = null;
 let lastSubmittedOrderId = null;
 let allInstallments = [];
 let selectedDeliveryMethod = null;
+
+// প্রথম কিস্তির তারিখের প্রাথমিক মান: আগামী মাসের একই দিন (মাসের শেষ দিন সমন্বয় করে)।
+(function setDefaultFirstInstallmentDate() {
+    const input = document.getElementById('firstInstallmentDate');
+    if (!input) return;
+    const now = new Date();
+    const target = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+    target.setDate(Math.min(now.getDate(), lastDay));
+    input.value = [target.getFullYear(), String(target.getMonth()+1).padStart(2,'0'), String(target.getDate()).padStart(2,'0')].join('-');
+})();
 let sectionCounter = 0;
 
 // ================================================================
@@ -2616,6 +2632,8 @@ async function submitStudentOrder() {
     const downPayment = details.downPayment;
     const remaining = total - downPayment;
     const monthly = Math.ceil(remaining / studentInstallment);
+    const firstInstallmentDate = document.getElementById('firstInstallmentDate')?.value || '';
+    if (!firstInstallmentDate) { showToast('প্রথম কিস্তির তারিখ নির্বাচন করুন!', 'warning'); return; }
 
     let deliveryInfo = {};
     if (selectedDeliveryMethod === 'post') {
@@ -2698,7 +2716,7 @@ async function submitStudentOrder() {
         const { error: orderError } = await sb.from('book_orders').insert([orderData]);
         if (orderError) throw orderError;
 
-        await createInstallments(orderData);
+        await createInstallments(orderData, firstInstallmentDate);
 
         lastSubmittedOrderId = orderData.order_id;
 
@@ -2764,7 +2782,7 @@ function closePaymentSuccess() {
 // ================================================================
 // CREATE INSTALLMENTS
 // ================================================================
-async function createInstallments(orderData) {
+async function createInstallments(orderData, firstDueDate) {
     const sb = await initSupabase();
     if (!sb) return;
 
@@ -2776,14 +2794,22 @@ async function createInstallments(orderData) {
     const basePaisa = installmentCount ? Math.floor(totalPaisa / installmentCount) : 0;
     const extraPaisa = installmentCount ? totalPaisa - (basePaisa * installmentCount) : 0;
 
+    const firstDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(String(firstDueDate || ''))
+        ? String(firstDueDate).split('-').map(Number) : null;
+    if (!firstDate) throw new Error('প্রথম কিস্তির তারিখ সঠিক নয়');
+    const [firstYear, firstMonth, firstDay] = firstDate;
     for (let i = 1; i <= installmentCount; i++) {
-        const dueDate = new Date();
-        dueDate.setMonth(dueDate.getMonth() + i);
+        const monthIndex = firstMonth - 1 + (i - 1);
+        const year = firstYear + Math.floor(monthIndex / 12);
+        const month = monthIndex % 12;
+        const lastDay = new Date(year, month + 1, 0).getDate();
+        const dueDate = new Date(year, month, Math.min(firstDay, lastDay));
+        const dueDateText = [year, String(month + 1).padStart(2,'0'), String(dueDate.getDate()).padStart(2,'0')].join('-');
         const amountPaisa = basePaisa + (i <= extraPaisa ? 1 : 0);
         installments.push({
             order_id: orderData.order_id,
             installment_no: i,
-            due_date: dueDate.toISOString().split('T')[0],
+            due_date: dueDateText,
             amount: amountPaisa / 100,
             paid: false,
             late_fee_applied: false,
