@@ -277,6 +277,37 @@
             flex-shrink: 0; font-size: 11px; font-weight: bold;
         }
     </style>
+
+<style id="signupReviewStyles">
+.signup-review-modal{display:none;position:fixed;inset:0;z-index:100000;background:#eef2f7;overflow:auto}
+.signup-review-toolbar{position:sticky;top:0;z-index:5;background:#065f46;color:#fff;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;box-shadow:0 2px 10px #0002}
+.signup-review-actions{display:flex;gap:8px;flex-wrap:wrap}
+.signup-review-btn{border:0;border-radius:8px;padding:9px 12px;font-weight:700;font-size:13px;cursor:pointer}
+.signup-review-btn.pdf{background:#fef3c7;color:#92400e}.signup-review-btn.edit{background:#dbeafe;color:#1e40af}.signup-review-btn.confirm{background:#d1fae5;color:#065f46}
+.signup-preview-paper{box-sizing:border-box;width:210mm;min-height:297mm;margin:12px auto;padding:12mm 14mm;background:#fff;box-shadow:0 3px 18px #0002;color:#111827;font-family:'Noto Sans Bengali',sans-serif}
+.signup-preview-header{display:flex;align-items:center;gap:12px;border-bottom:2px double #059669;padding-bottom:10px;margin-bottom:10px}
+.signup-preview-header img{width:58px;height:58px;object-fit:contain}.signup-preview-header h1{font-size:19px;font-weight:800;color:#065f46;line-height:1.3}.signup-preview-header p{font-size:12px;color:#6b7280}
+.signup-preview-draft{text-align:center;background:#fff7ed;color:#9a3412;padding:6px;font-weight:800;margin:10px 0;border:1px dashed #f59e0b}
+.signup-preview-section{background:#059669;color:#fff;font-weight:800;padding:5px 9px;margin:12px 0 6px;border-radius:3px;font-size:12px}
+.signup-preview-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;font-size:11px;line-height:1.45}
+.signup-preview-item{display:flex;gap:5px;padding:3px 0;border-bottom:1px dotted #d1d5db;overflow-wrap:anywhere}
+.signup-preview-item.full{grid-column:1/-1}.signup-preview-item b{white-space:nowrap;color:#4b5563}
+.signup-preview-terms,.signup-preview-agreement{font-size:10.5px;line-height:1.5;padding:8px 10px;background:#fffbeb;color:#78350f}
+.signup-preview-terms ol{padding-left:18px;margin:0}.signup-preview-terms li{margin-bottom:3px}
+.signup-preview-agreement{background:#f0fdf4;color:#14532d;margin-top:8px}
+.signup-preview-paper footer{border-top:1px dashed #9ca3af;margin-top:14px;padding-top:5px;text-align:center;font-size:8px;color:#6b7280}
+@media(max-width:700px){.signup-preview-paper{width:100%;min-height:0;margin:0;padding:18px 14px;box-shadow:none}.signup-review-toolbar{position:sticky}.signup-review-toolbar strong{width:100%}.signup-review-btn{font-size:11px;padding:8px}.signup-preview-grid{grid-template-columns:1fr}.signup-preview-item.full{grid-column:auto}.signup-preview-header h1{font-size:15px}.signup-preview-header img{width:44px;height:44px}}
+@media print{
+  @page{size:A4;margin:0}
+  body>*:not(#signupReviewModal){display:none!important}
+  #signupReviewModal{display:block!important;position:static!important;overflow:visible!important;background:#fff!important}
+  #signupReviewContent{display:block!important}
+  .signup-review-toolbar,.no-print{display:none!important}
+  .signup-preview-paper{width:auto;min-height:0;margin:0;padding:10mm 12mm;box-shadow:none;page-break-after:auto}
+  .signup-preview-section{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .signup-preview-draft,.signup-preview-terms,.signup-preview-agreement{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+</style>
 </head>
 <body class="watermark-container">
 
@@ -1182,6 +1213,150 @@ function showCenterNotification(message, type = 'success') {
     document.body.appendChild(overlay);
 }
 
+
+let signupPreviewConfirmed = false;
+
+function signupPreviewEscape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    }[ch]));
+}
+
+function signupPreviewValue(id) {
+    const el = document.getElementById(id);
+    if (!el) return '';
+    if (el.type === 'checkbox') return el.checked ? 'হ্যাঁ' : 'না';
+    if (el.type === 'radio') return document.querySelector('input[name="' + el.name + '"]:checked')?.value || '';
+    return (el.value || '').trim();
+}
+
+function signupPreviewItem(label, value, full = false) {
+    if (value === null || value === undefined || String(value).trim() === '') return '';
+    return '<div class="signup-preview-item' + (full ? ' full' : '') + '"><b>' +
+        signupPreviewEscape(label) + ':</b><span>' + signupPreviewEscape(value) + '</span></div>';
+}
+
+function buildSignupPreview() {
+    const type = document.querySelector('input[name="memberType"]:checked')?.value || '';
+    const position = signupPreviewValue('memberPosition');
+    const branch = document.getElementById('signupBranch')?.selectedOptions[0]?.text || '';
+    const isCurrent = type === 'current';
+    const term = signupPreviewValue('memberTerm');
+    const savings = isCurrent ? signupPreviewValue('currentInitialDeposit') : signupPreviewValue('monthlySavings');
+    const idType = document.querySelector('input[name="idType"]:checked')?.value || '';
+    const sameAddress = document.getElementById('sameAsPresent')?.checked;
+    const permanent = sameAddress ? {
+        village: signupPreviewValue('presentVillage'),
+        post: signupPreviewValue('presentPostOffice'),
+        thana: signupPreviewValue('presentThana'),
+        division: signupPreviewValue('presentDivision'),
+        district: signupPreviewValue('presentDistrict'),
+        details: signupPreviewValue('presentDetails')
+    } : {
+        village: signupPreviewValue('permanentVillage'),
+        post: signupPreviewValue('permanentPostOffice'),
+        thana: signupPreviewValue('permanentThana'),
+        division: signupPreviewValue('permanentDivision'),
+        district: signupPreviewValue('permanentDistrict'),
+        details: signupPreviewValue('permanentDetails')
+    };
+    const row = signupPreviewItem;
+    const presentAddress = [
+        signupPreviewValue('presentVillage'), signupPreviewValue('presentPostOffice'),
+        signupPreviewValue('presentThana'), signupPreviewValue('presentDistrict'),
+        signupPreviewValue('presentDivision'), signupPreviewValue('presentDetails')
+    ].filter(Boolean).join(', ');
+    const permanentAddress = [
+        permanent.village, permanent.post, permanent.thana, permanent.district,
+        permanent.division, permanent.details
+    ].filter(Boolean).join(', ');
+    const positionDetails = position === 'ছাত্র' ? [
+        row('শ্রেণি', signupPreviewValue('studentClass')),
+        row('মাদ্রাসা', signupPreviewValue('studentMadrasa')),
+        row('মাদ্রাসার ঠিকানা', signupPreviewValue('studentAddress'), true)
+    ].join('') : position === 'ওস্তাদ' ? row('শিক্ষাদানকারী মাদ্রাসা', signupPreviewValue('teacherMadrasa'), true) :
+       position === 'খাদেম' ? row('মসজিদ', signupPreviewValue('khadimMosque'), true) :
+       position === 'অন্যান্য' ? row('বিবরণ', signupPreviewValue('otherDescription'), true) : '';
+    const typeText = isCurrent ? 'কারেন্ট সদস্য' : 'মেয়াদি সদস্য';
+    const termsText = isCurrent
+        ? '<ol><li>প্রথম ৩ মাস মূলধন উত্তোলন করা যাবে না।</li><li>আনুপাতিক হারে লভ্যাংশ প্রযোজ্য।</li><li>উত্তোলনের সময় লভ্যাংশ থেকে ১৫-২০% কর্তন প্রযোজ্য।</li></ol>'
+        : '<ol><li>নির্ধারিত মাসে মাসে একবার সঞ্চয় জমা দিতে হবে।</li><li>মেয়াদ শেষের আগে টাকা উত্তোলন করা যাবে না।</li><li>আনুপাতিক হারে মাসিক লভ্যাংশ প্রযোজ্য।</li><li>মেয়াদ শেষে মূলধন ও লভ্যাংশ ফেরতের নিয়ম প্রযোজ্য।</li></ol>';
+    const referral = signupPreviewValue('referCode');
+    const content = `
+      <div class="signup-preview-paper">
+        <header class="signup-preview-header">
+          <img src="images/logo.png" alt="TUKNBD" onerror="this.style.display='none'">
+          <div><h1>ত্বলাবা-উলামা কল্যাণ নেটওয়ার্ক বাংলাদেশ</h1><p>সদস্য নিবন্ধন আবেদনপত্র</p></div>
+        </header>
+        <div class="signup-preview-draft">খসড়া — আবেদন এখনো জমা হয়নি</div>
+        <div class="signup-preview-section">১. সদস্যপদের তথ্য</div>
+        <div class="signup-preview-grid">
+          ${row('সদস্যের ধরন',typeText)}${row('পদবি',position)}${row('মেয়াদ',isCurrent ? 'প্রযোজ্য নয়' : term + ' বছর')}
+          ${row(isCurrent ? 'প্রাথমিক জমা' : 'মাসিক সঞ্চয়',Number(savings || 0).toLocaleString('en-US') + ' টাকা')}
+          ${row('ব্রাঞ্চ',branch)}${row('রেফারেল কোড',referral)}
+        </div>
+        <div class="signup-preview-section">২. ব্যক্তিগত তথ্য</div>
+        <div class="signup-preview-grid">
+          ${row('পূর্ণ নাম',signupPreviewValue('fullName'),true)}${row('পিতার নাম',signupPreviewValue('fatherName'))}
+          ${row('মাতার নাম',signupPreviewValue('motherName'))}${row('মোবাইল',signupPreviewValue('mobile'))}
+          ${row('টেলিগ্রাম',signupPreviewValue('telegram'))}${row('ইমেইল',signupPreviewValue('email'))}
+          ${row('জন্ম তারিখ',signupPreviewValue('dob'))}${row('পরিচয়পত্রের ধরন',idType)}
+          ${row('পরিচয়পত্র নম্বর',signupPreviewValue('idNumber'),true)}
+        </div>
+        ${positionDetails ? '<div class="signup-preview-section">৩. শিক্ষা / পেশাগত তথ্য</div><div class="signup-preview-grid">' + positionDetails + '</div>' : ''}
+        <div class="signup-preview-section">বর্তমান ঠিকানা</div>
+        <div class="signup-preview-grid">${row('ঠিকানা',presentAddress,true)}</div>
+        <div class="signup-preview-section">স্থায়ী ঠিকানা</div>
+        <div class="signup-preview-grid">${row('ঠিকানা',permanentAddress,true)}</div>
+        <div class="signup-preview-section">নমিনির তথ্য</div>
+        <div class="signup-preview-grid">
+          ${row('নমিনির নাম',signupPreviewValue('nomineeName'))}
+          ${row('সম্পর্ক',signupPreviewValue('nomineeRelation'))}
+          ${row('জন্মনিবন্ধন / এনআইডি',signupPreviewValue('nomineeNid'),true)}
+        </div>
+        <div class="signup-preview-section">সদস্যপদের শর্তাবলি</div>
+        <div class="signup-preview-terms">${termsText}</div>
+        <div class="signup-preview-agreement"><b>আবেদনকারীর অঙ্গীকার:</b> আমি প্রদত্ত তথ্য সত্য বলে নিশ্চিত করছি এবং নির্বাচিত সদস্যপদের শর্তাবলি ও সংগঠনের অঙ্গীকারে সম্মত আছি।<br><b>সম্মতি:</b> ${signupPreviewValue('agreementCheck') === 'হ্যাঁ' ? 'প্রদত্ত' : 'প্রদত্ত নয়'}; সদস্যপদের শর্তে সম্মতি: ${(isCurrent ? document.getElementById('agreeCurrentTerms')?.checked : document.getElementById('agreeRegularTerms')?.checked) ? 'প্রদত্ত' : 'প্রদত্ত নয়'}.</div>
+        <footer>তথ্য আবেদনকারীর দেওয়া ফর্ম থেকে প্রস্তুত • চূড়ান্ত আবেদন জমা না হওয়া পর্যন্ত এটি খসড়া কপি</footer>
+      </div>`;
+    let modal = document.getElementById('signupReviewModal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'signupReviewModal';
+        modal.className = 'signup-review-modal';
+        document.body.appendChild(modal);
+    }
+    modal.innerHTML = `
+      <div class="signup-review-toolbar no-print">
+        <strong>আবেদনপত্র যাচাই</strong>
+        <div class="signup-review-actions">
+          <button type="button" onclick="window.print()" class="signup-review-btn pdf"><i class="fas fa-file-pdf"></i> PDF / প্রিন্ট</button>
+          <button type="button" onclick="closeSignupPreview()" class="signup-review-btn edit"><i class="fas fa-edit"></i> তথ্য সংশোধন</button>
+          <button type="button" onclick="confirmSignupPreview()" class="signup-review-btn confirm"><i class="fas fa-check"></i> ঠিক আছে, আবেদন জমা দিন</button>
+        </div>
+      </div>
+      <div id="signupReviewContent">${content}</div>`;
+    modal.style.display = 'block';
+    document.body.classList.add('signup-review-open');
+    window.scrollTo(0,0);
+}
+
+function closeSignupPreview() {
+    const modal = document.getElementById('signupReviewModal');
+    if (modal) modal.style.display = 'none';
+    document.body.classList.remove('signup-review-open');
+    signupPreviewConfirmed = false;
+    document.getElementById('signupForm')?.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+function confirmSignupPreview() {
+    signupPreviewConfirmed = true;
+    const modal = document.getElementById('signupReviewModal');
+    if (modal) modal.style.display = 'none';
+    document.body.classList.remove('signup-review-open');
+    document.getElementById('signupForm')?.requestSubmit();
+}
+
 // ============================================================
 // ফর্ম সাবমিট
 // ============================================================
@@ -1315,6 +1490,11 @@ document.getElementById('signupForm').addEventListener('submit', async function(
             return;
         }
         monthlySavings = initialDeposit;
+    }
+
+    if (!signupPreviewConfirmed) {
+        buildSignupPreview();
+        return;
     }
 
     const submitBtn = document.getElementById('submitBtn');
@@ -1489,6 +1669,7 @@ document.getElementById('signupForm').addEventListener('submit', async function(
 
         const branchName = document.getElementById('signupBranch').selectedOptions[0]?.text || '-';
 
+        signupPreviewConfirmed = false;
         showSuccessNotification(
             memberId, ownReferCode, password, mobile, 
             branchName, memberType, referByName, monthlySavings
