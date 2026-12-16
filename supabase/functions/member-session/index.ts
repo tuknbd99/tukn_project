@@ -402,7 +402,7 @@ Deno.serve(async (req) => {
           branch_name: typeof body.branch_name === "string" ? body.branch_name.trim().slice(0, 100) : null,
           account_number: typeof body.account_number === "string" ? body.account_number.trim().slice(0, 60) : null,
           account_name: typeof body.account_name === "string" ? body.account_name.trim().slice(0, 100) : null,
-          receiver_name: typeof body.receiver_name === "string" && body.receiver_name.trim() ? body.receiver_name.trim().slice(0, 100) : adminName,
+          receiver_name: typeof body.receiver_name === "string" && body.receiver_name.trim() ? body.receiver_name.trim().slice(0, 100) : null,
           receiver_mobile: typeof body.receiver_mobile === "string" ? body.receiver_mobile.trim().slice(0, 30) : null,
           receiver_id: authUser.id, note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "এডমিন কর্তৃক সরাসরি আদায়"
         })
