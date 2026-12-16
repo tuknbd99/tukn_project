@@ -4095,56 +4095,142 @@ async function loadBookPayments() {
     } catch(e) { console.error('Book payment load error:',e); box.innerHTML = `<p class="text-center text-red-600 py-5">পেমেন্ট লোড করা যায়নি: ${bookEscape(e.message)}</p>`; }
 }
 
+let directCollectSelectedOrder = null;
+let directCollectDueInfo = null;
+
 function collectBookPayment() {
     if (!canManageBookPayments()) return showToast('কিতাবের পেমেন্ট আদায়ের অনুমতি নেই।','error');
-    const old = document.getElementById('directBookCollectModal');
-    if (old) old.remove();
+    document.getElementById('directBookCollectModal')?.remove();
     const modal = document.createElement('div');
     modal.id = 'directBookCollectModal';
     modal.className = 'modal-overlay active';
     modal.innerHTML = `
-        <div class="modal-box" style="max-width:540px">
-            <div class="flex items-center justify-between mb-4">
-                <h3 class="text-lg font-bold text-emerald-700"><i class="fas fa-hand-holding-usd mr-2"></i>কিতাবের টাকা আদায়</h3>
-                <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('directBookCollectModal')?.remove()">বন্ধ ✕</button>
+      <div class="modal-box" style="max-width:620px">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-lg font-bold text-emerald-700"><i class="fas fa-hand-holding-usd mr-2"></i>কিতাবের টাকা আদায়</h3>
+          <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('directBookCollectModal')?.remove()">বন্ধ ✕</button>
+        </div>
+        <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200 mb-3">
+          <label class="form-label">অর্ডার নম্বর / মোবাইল / সদস্য আইডির শেষ ৪ সংখ্যা</label>
+          <div class="flex gap-2">
+            <input id="directCollectSearch" class="form-control" placeholder="যেমন 1786582360739 / 01XXXXXXXXX / 0001">
+            <button type="button" class="btn btn-success" onclick="searchDirectBookOrders()">খুঁজুন</button>
+          </div>
+          <p class="text-xs text-gray-500 mt-2">শুধু অর্ডার নম্বর, মোবাইল অথবা সদস্য আইডির শেষ চার সংখ্যা দিয়ে খুঁজুন।</p>
+        </div>
+        <div id="directCollectSearchResults" class="mb-3"></div>
+        <div id="directCollectSelectedBox" class="hidden">
+          <div id="directCollectMemberInfo" class="p-3 rounded-lg bg-gray-50 border mb-3 text-sm"></div>
+          <div class="space-y-3">
+            <div><label class="form-label">পেমেন্টের খাত *</label>
+              <select id="directCollectType" class="form-control" onchange="toggleDirectCollectInstallment()">
+                <option value="down_payment">ডাউন পেমেন্ট</option><option value="installment">কিস্তি</option>
+              </select>
             </div>
-            <div class="space-y-3">
-                <div><label class="form-label">অর্ডার নম্বর *</label><input id="directCollectOrderId" class="form-control" placeholder="যেমন ORD-12345678"></div>
-                <div><label class="form-label">আদায়ের ধরন *</label>
-                    <select id="directCollectType" class="form-control" onchange="toggleDirectCollectInstallment()">
-                        <option value="down_payment">ডাউন পেমেন্ট</option>
-                        <option value="installment">কিস্তি</option>
-                    </select>
-                </div>
-                <div id="directCollectInstallmentWrap" style="display:none"><label class="form-label">কিস্তি নম্বর *</label><input id="directCollectInstallmentNo" type="number" min="1" step="1" class="form-control" placeholder="যেমন 1"></div>
-                <div><label class="form-label">আদায়কৃত টাকা *</label><input id="directCollectAmount" type="number" min="0.01" step="0.01" class="form-control" placeholder="আংশিক বা পূর্ণ টাকা"></div>
-                <div><label class="form-label">পেমেন্ট মাধ্যম *</label>
-                    <select id="directCollectMethod" class="form-control">
-                        <option value="cash">নগদ</option><option value="bKash">বিকাশ</option><option value="Nagad">নগদ (মোবাইল ব্যাংকিং)</option><option value="Rocket">রকেট</option><option value="bank">ব্যাংক</option>
-                    </select>
-                </div>
-                <div><label class="form-label">নোট (ঐচ্ছিক)</label><input id="directCollectNote" class="form-control" value="এডমিন কর্তৃক সরাসরি আদায়"></div>
+            <div id="directCollectInstallmentWrap" style="display:none">
+              <label class="form-label">কিস্তি নম্বর *</label>
+              <select id="directCollectInstallmentNo" class="form-control" onchange="updateDirectCollectAmount()"><option value="">কিস্তি নির্বাচন করুন</option></select>
             </div>
-            <div class="flex gap-2 justify-end mt-5">
-                <button type="button" class="btn btn-outline" onclick="document.getElementById('directBookCollectModal')?.remove()">বাতিল</button>
-                <button type="button" class="btn btn-success" onclick="submitDirectBookCollection()"><i class="fas fa-check mr-1"></i> আদায় সংরক্ষণ</button>
+            <div class="p-3 rounded-lg bg-amber-50 border border-amber-200">
+              <div class="flex justify-between text-sm"><span>এই খাতের নির্ধারিত টাকা</span><b id="directCollectFullAmount">৳0.00</b></div>
+              <div class="flex justify-between text-sm mt-1"><span>আগে অনুমোদিত আদায়</span><b id="directCollectPaidAmount">৳0.00</b></div>
+              <div class="flex justify-between font-bold text-emerald-700 border-t mt-2 pt-2"><span>অবশিষ্ট আদায়যোগ্য</span><span id="directCollectDueAmount">৳0.00</span></div>
             </div>
-            <p class="text-xs text-gray-500 mt-3">আংশিক আদায়ও করা যাবে। অনুমোদিত আদায়ের পরই বকেয়া স্বয়ংক্রিয়ভাবে কমবে।</p>
-        </div>`;
+            <div><label class="form-label">এখন আদায় করবেন (টাকা) *</label><input id="directCollectAmount" type="number" min="0.01" step="0.01" class="form-control" placeholder="স্বয়ংক্রিয়ভাবে পূরণ হবে"></div>
+            <div><label class="form-label">পেমেন্ট মাধ্যম *</label>
+              <select id="directCollectMethod" class="form-control">
+                <option value="cash">নগদ</option><option value="bKash">বিকাশ</option><option value="Nagad">নগদ (মোবাইল ব্যাংকিং)</option><option value="Rocket">রকেট</option><option value="bank">ব্যাংক</option>
+              </select>
+            </div>
+            <div><label class="form-label">নোট (ঐচ্ছিক)</label><input id="directCollectNote" class="form-control" value="এডমিন কর্তৃক সরাসরি আদায়"></div>
+          </div>
+          <div class="flex gap-2 justify-end mt-5">
+            <button type="button" class="btn btn-outline" onclick="document.getElementById('directBookCollectModal')?.remove()">বাতিল</button>
+            <button id="directCollectSaveBtn" type="button" class="btn btn-success" onclick="submitDirectBookCollection()"><i class="fas fa-check mr-1"></i> আদায় সংরক্ষণ</button>
+          </div>
+        </div>
+        <p class="text-xs text-gray-500 mt-3">পূর্ণ টাকা স্বয়ংক্রিয়ভাবে বসবে; চাইলে কমিয়ে আংশিক আদায় করা যাবে। বকেয়ার বেশি আদায় করা যাবে না।</p>
+      </div>`;
+    directCollectSelectedOrder = null;
+    directCollectDueInfo = null;
     modal.addEventListener('click', e => { if (e.target === modal) modal.remove(); });
     document.body.appendChild(modal);
+}
+async function searchDirectBookOrders() {
+    if (!canManageBookPayments()) return showToast('অনুমতি নেই।','error');
+    const term = (document.getElementById('directCollectSearch')?.value || '').trim();
+    const box = document.getElementById('directCollectSearchResults');
+    if (!term) return showToast('অর্ডার নম্বর, মোবাইল অথবা সদস্য আইডির শেষ ৪ সংখ্যা লিখুন।','error');
+    box.innerHTML = '<p class="text-sm text-gray-500">খোঁজা হচ্ছে...</p>';
+    try {
+      const result = await callAdminBookAction('admin-book-search-orders', { search: term });
+      const rows = result.orders || [];
+      if (!rows.length) { box.innerHTML = '<p class="text-sm text-red-600">কোনো অর্ডার পাওয়া যায়নি।</p>'; return; }
+      box.innerHTML = rows.map((o,i) => `<button type="button" class="w-full text-left p-3 border rounded-lg mb-2 hover:bg-emerald-50" onclick="selectDirectBookOrder(${i})">
+        <b>${bookEscape(o.order_id || o.id)}</b> · ${bookEscape(o.student_name || o.customer_name || '-')}
+        <div class="text-xs text-gray-500 mt-1">সদস্য আইডি: ${bookEscape(o.member_id || '-')} · মোবাইল: ${bookEscape(o.mobile || o.student_phone || '-')}</div>
+        <div class="text-xs text-emerald-700 mt-1">মোট: ৳${Number(o.total_price || 0).toFixed(2)} · বাকি: ৳${Number(o.remaining ?? (Number(o.total_price||0)-Number(o.total_paid||0))).toFixed(2)}</div>
+      </button>`).join('');
+      window._directCollectSearchRows = rows;
+    } catch(e) { box.innerHTML = '<p class="text-sm text-red-600">'+bookEscape(e.message)+'</p>'; }
+}
+async function selectDirectBookOrder(index) {
+    const order = window._directCollectSearchRows?.[index];
+    if (!order) return;
+    directCollectSelectedOrder = order;
+    const box = document.getElementById('directCollectSelectedBox');
+    box.classList.remove('hidden');
+    document.getElementById('directCollectMemberInfo').innerHTML =
+      '<b>অর্ডার:</b> '+bookEscape(order.order_id || order.id)+' · <b>সদস্য:</b> '+bookEscape(order.student_name || order.customer_name || '-')+
+      '<br><b>সদস্য আইডি:</b> '+bookEscape(order.member_id || '-')+' · <b>মোবাইল:</b> '+bookEscape(order.mobile || order.student_phone || '-');
+    try {
+      directCollectDueInfo = await callAdminBookAction('admin-book-get-order-due', { order_id: String(order.order_id || '') });
+      const select = document.getElementById('directCollectInstallmentNo');
+      select.innerHTML = '<option value="">কিস্তি নির্বাচন করুন</option>'+(directCollectDueInfo.installments || []).map(x=>'<option value="'+Number(x.installment_no)+'">কিস্তি '+Number(x.installment_no)+' — ৳'+Number(x.amount||0).toFixed(2)+'</option>').join('');
+      document.getElementById('directCollectType').value = 'down_payment';
+      toggleDirectCollectInstallment();
+    } catch(e) { showToast('অর্ডারের কিস্তির হিসাব লোড হয়নি: '+e.message,'error'); }
 }
 function toggleDirectCollectInstallment() {
     const type = document.getElementById('directCollectType')?.value;
     const wrap = document.getElementById('directCollectInstallmentWrap');
     if (wrap) wrap.style.display = type === 'installment' ? 'block' : 'none';
+    updateDirectCollectAmount();
+}
+function updateDirectCollectAmount() {
+    const info = directCollectDueInfo;
+    const type = document.getElementById('directCollectType')?.value;
+    if (!info || !type) return;
+    let target = null;
+    if (type === 'down_payment') target = info.down_payment;
+    else {
+      const no = Number(document.getElementById('directCollectInstallmentNo')?.value);
+      target = (info.installments || []).find(x => Number(x.installment_no) === no);
+      if (!target) { document.getElementById('directCollectAmount').value=''; return; }
+    }
+    const full = Number(target?.amount || 0);
+    const paid = Number(target?.paid_amount || 0);
+    const due = Math.max(0, Math.round((full-paid)*100)/100);
+    document.getElementById('directCollectFullAmount').textContent='৳'+full.toFixed(2);
+    document.getElementById('directCollectPaidAmount').textContent='৳'+paid.toFixed(2);
+    document.getElementById('directCollectDueAmount').textContent='৳'+due.toFixed(2);
+    const amountInput=document.getElementById('directCollectAmount');
+    amountInput.value=due>0?due.toFixed(2):'';
+    amountInput.max=due.toFixed(2);
+    amountInput.disabled=due<=0;
+    document.getElementById('directCollectSaveBtn').disabled=due<=0;
 }
 async function submitDirectBookCollection() {
     if (!canManageBookPayments()) return showToast('কিতাবের পেমেন্ট আদায়ের অনুমতি নেই।','error');
-    const orderId = (document.getElementById('directCollectOrderId')?.value || '').trim();
+    const orderId = String(directCollectSelectedOrder?.order_id || '').trim();
     const paymentType = document.getElementById('directCollectType')?.value || '';
     const installmentNo = paymentType === 'installment' ? Number(document.getElementById('directCollectInstallmentNo')?.value) : null;
     const amount = Number(document.getElementById('directCollectAmount')?.value);
+    const dueInfo = directCollectDueInfo;
+    const target = paymentType === 'down_payment' ? dueInfo?.down_payment :
+      (dueInfo?.installments || []).find(x => Number(x.installment_no) === installmentNo);
+    const maxDue = Math.max(0, Number(target?.amount || 0) - Number(target?.paid_amount || 0));
+    if (!target || amount > maxDue + 0.009) return showToast('নির্বাচিত খাতের অবশিষ্ট টাকার বেশি আদায় করা যাবে না।','error');
     const paymentMethod = document.getElementById('directCollectMethod')?.value || '';
     const note = (document.getElementById('directCollectNote')?.value || '').trim();
     if (!orderId) return showToast('অর্ডার নম্বর লিখুন।','error');
