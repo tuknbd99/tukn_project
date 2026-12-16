@@ -723,7 +723,16 @@ Deno.serve(async (req) => {
       console.error("Book-installment lookup failed:", error.message);
       return jsonResponse({ error: "কিস্তির তথ্য লোড করা যায়নি" }, 500, cors);
     }
-    return jsonResponse({ installments: data || [] }, 200, cors);
+    const { data: approvedPayments, error: approvedPaymentsError } = await adminClient
+      .from("book_payments")
+      .select("amount,payment_type,installment_no,late_fee,is_late,status")
+      .eq("order_id", orderId)
+      .eq("status", "approved");
+    if (approvedPaymentsError) {
+      console.error("Approved book-payment lookup failed:", approvedPaymentsError.message);
+      return jsonResponse({ error: "অনুমোদিত পেমেন্টের হিসাব লোড করা যায়নি" }, 500, cors);
+    }
+    return jsonResponse({ installments: data || [], approved_payments: approvedPayments || [] }, 200, cors);
   }
 
   if (body.action === "submit-book-payment") {
@@ -768,10 +777,14 @@ Deno.serve(async (req) => {
     let lateFee = 0;
     let isLate = false;
     if (paymentType === "down_payment") {
-      if (order.down_payment_paid) {
-        return jsonResponse({ error: "ডাউন পেমেন্ট ইতিমধ্যে অনুমোদিত হয়েছে" }, 409, cors);
-      }
-      expectedAmount = Number(order.down_payment || Math.round(Number(order.total_price || 0) / 3));
+      const downPaymentRequired = Number(order.down_payment || Math.round(Number(order.total_price || 0) / 3));
+      const { data: downPayments, error: downPaymentError } = await adminClient
+        .from("book_payments").select("amount").eq("order_id", orderId)
+        .eq("payment_type", "down_payment").eq("status", "approved");
+      if (downPaymentError) return jsonResponse({ error: "ডাউন পেমেন্টের আগের হিসাব যাচাই করা যায়নি" }, 500, cors);
+      const alreadyPaid = (downPayments || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+      expectedAmount = Math.max(0, Math.round((downPaymentRequired - alreadyPaid) * 100) / 100);
+      if (expectedAmount <= 0.009) return jsonResponse({ error: "ডাউন পেমেন্ট ইতিমধ্যে সম্পূর্ণ পরিশোধিত" }, 409, cors);
     } else {
       if (!Number.isInteger(installmentNo) || installmentNo < 1 ||
           installmentNo > Number(order.installment_months || 0)) {
@@ -790,14 +803,21 @@ Deno.serve(async (req) => {
       if (!installment || installment.paid) {
         return jsonResponse({ error: "কিস্তিটি পাওয়া যায়নি অথবা ইতিমধ্যে পরিশোধিত" }, 409, cors);
       }
-      expectedAmount = Number(installment.amount || order.monthly_payment || 0);
+      const { data: installmentPayments, error: installmentPaymentsError } = await adminClient
+        .from("book_payments").select("amount").eq("order_id", orderId)
+        .eq("payment_type", "installment").eq("installment_no", installmentNo).eq("status", "approved");
+      if (installmentPaymentsError) return jsonResponse({ error: "কিস্তির পূর্বের আদায় যাচাই করা যায়নি" }, 500, cors);
+      const alreadyPaid = (installmentPayments || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+      const installmentBalance = Math.max(0, Math.round((Number(installment.amount || order.monthly_payment || 0) - alreadyPaid) * 100) / 100);
+      if (installmentBalance <= 0.009) return jsonResponse({ error: "এই কিস্তি ইতিমধ্যে সম্পূর্ণ পরিশোধিত" }, 409, cors);
+      expectedAmount = installmentBalance;
       if (installment.due_date) {
         const due = new Date(String(installment.due_date) + "T00:00:00Z").getTime();
         const now = Date.now();
         if (now > due) {
           const overdueMonths = Math.floor((now - due) / (30 * 24 * 60 * 60 * 1000));
           if (overdueMonths > 0) {
-            lateFee = Math.round(expectedAmount * 0.02 * overdueMonths);
+            lateFee = Math.round(installmentBalance * 0.02 * overdueMonths);
             isLate = true;
           }
         }
