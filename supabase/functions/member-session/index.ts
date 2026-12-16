@@ -244,15 +244,19 @@ Deno.serve(async (req) => {
       if (!term || term.length > 80) return jsonResponse({ error: "সঠিক অনুসন্ধান লিখুন" }, 400, cors);
       const found = new Map<string, any>();
       const addRows = (rows: any[] | null) => (rows || []).forEach((row) => found.set(String(row.order_id || row.id), row));
-      const exactOrder = await adminClient.from("book_orders").select("*").eq("order_id", term).limit(10);
+      const exactOrder = await adminClient.from("book_orders").select("*").eq("order_id", normalizedTerm).limit(10);
       if (!exactOrder.error) addRows(exactOrder.data);
-      if (/^\d+$/.test(term)) {
-        const numericId = await adminClient.from("book_orders").select("*").eq("id", Number(term)).limit(10);
+      if (normalizedTerm !== term) {
+        const exactOriginalOrder = await adminClient.from("book_orders").select("*").eq("order_id", term).limit(10);
+        if (!exactOriginalOrder.error) addRows(exactOriginalOrder.data);
+      }
+      if (/^\d+$/.test(normalizedTerm)) {
+        const numericId = await adminClient.from("book_orders").select("*").eq("id", Number(normalizedTerm)).limit(10);
         if (!numericId.error) addRows(numericId.data);
       }
       if (digits.length >= 8) {
         // Older and newer order forms use different phone column names and formats.
-        const phoneCandidates = new Set([digits, term, digits.startsWith("880") ? "0" + digits.slice(3) : digits.startsWith("0") ? "88" + digits.slice(1) : digits]);
+        const phoneCandidates = new Set([digits, normalizedTerm, digits.startsWith("880") ? "0" + digits.slice(3) : digits.startsWith("0") ? "88" + digits.slice(1) : digits]);
         const phoneColumns = ["student_phone", "mobile", "phone"];
         for (const column of phoneColumns) {
           for (const phone of phoneCandidates) {
