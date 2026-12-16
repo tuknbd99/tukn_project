@@ -300,7 +300,7 @@ Deno.serve(async (req) => {
       const paymentType = body.payment_type === "down_payment" ? "down_payment" :
         body.payment_type === "installment" ? "installment" : "";
       const installmentNo = Number(body.installment_no);
-      const allowedMethods = new Set(["cash", "bKash", "Nagad", "Rocket", "bank"]);
+      const allowedMethods = new Set(["cash", "bKash", "Nagad", "Rocket", "CellFin", "bank"]);
       if (!orderId || !Number.isFinite(amount) || amount <= 0 || !allowedMethods.has(method) || !paymentType) {
         return jsonResponse({ error: "আদায়ের তথ্য সঠিক নয়" }, 400, cors);
       }
