@@ -496,6 +496,7 @@
             <!-- 💳 কিতাবের পেমেন্ট ব্যবস্থাপনা -->
             <div class="section-title mt-6 no-print book-tab-panel" data-book-tab="sales">
                 <i class="fas fa-money-check-alt"></i> কিতাবের পেমেন্টসমূহ
+                <button onclick="collectBookPayment()" class="btn btn-sm btn-success ml-2"><i class="fas fa-plus"></i> নতুন আদায়</button>
                 <select id="bookPaymentStatusFilter" onchange="loadBookPayments()" class="ml-auto border rounded-lg px-2 py-1 text-sm">
                     <option value="all">সব পেমেন্ট</option>
                     <option value="pending">অপেক্ষমাণ</option>
@@ -4005,7 +4006,7 @@ function bookIsSuperAdmin() {
 function canManageBookPayments() {
     if (bookIsSuperAdmin()) return true;
     const p = getBookAdmin().permissions || {};
-    return ['bookPayments','book_payments','approveBookPayments','bookPaymentsApprove','book_management'].some(k => p[k] === true);
+    return p.bookPayments === true;
 }
 function bookStatusLabel(status) {
     return ({pending:'অপেক্ষমাণ',approved:'অনুমোদিত',rejected:'বাতিল'}[status] || status || 'অজানা');
@@ -4031,28 +4032,78 @@ function bookDate(value) {
     const d = new Date(value);
     return Number.isNaN(d.getTime()) ? '-' : d.toLocaleString('bn-BD');
 }
+async function callAdminBookAction(action, payload = {}) {
+    const sb = await initSupabase();
+    if (!sb) throw new Error('ডেটাবেজ সংযোগ পাওয়া যায়নি');
+    const { data, error } = await sb.functions.invoke('member-session', {
+        body: { action, ...payload }
+    });
+    if (error) {
+        let message = error.message || 'সার্ভার অনুরোধ ব্যর্থ হয়েছে';
+        try {
+            const response = error.context;
+            if (response && typeof response.json === 'function') {
+                const body = await response.json();
+                if (body?.error) message = body.error;
+            }
+        } catch (_) {}
+        throw new Error(message);
+    }
+    if (data?.error) throw new Error(data.error);
+    return data || {};
+}
+
 async function loadBookPayments() {
     const box = document.getElementById('bookPaymentsContainer');
     if (!box) return;
+    if (!canManageBookPayments()) {
+        box.innerHTML = '<p class="text-center text-gray-500 py-5">কিতাবের পেমেন্ট দেখার অনুমতি নেই।</p>';
+        return;
+    }
     box.innerHTML = '<p class="text-center text-gray-500 py-5"><i class="fas fa-spinner fa-spin"></i> পেমেন্ট লোড হচ্ছে...</p>';
-    const sb = await initSupabase();
-    if (!sb) { box.innerHTML = '<p class="text-center text-red-600 py-5">ডেটাবেজ সংযোগ পাওয়া যায়নি।</p>'; return; }
     try {
         const filter = document.getElementById('bookPaymentStatusFilter')?.value || 'all';
-        let q = sb.from('book_payments').select('*').order('payment_date', {ascending:false}).limit(500);
-        if (filter !== 'all') q = q.eq('status', filter);
-        const {data, error} = await q;
-        if (error) throw error;
-        const rows = data || [];
+        const result = await callAdminBookAction('admin-book-list-payments', { status: filter });
+        const rows = result.payments || [];
         if (!rows.length) { box.innerHTML = '<p class="text-center text-gray-400 py-8">এই তালিকায় কোনো পেমেন্ট পাওয়া যায়নি।</p>'; return; }
         const pending = rows.filter(x => x.status === 'pending').length;
         box.innerHTML = `<div class="text-sm text-gray-600 mb-3">দেখানো হচ্ছে ${rows.length}টি পেমেন্ট · অপেক্ষমাণ ${pending}টি</div><table class="w-full text-sm"><thead><tr class="border-b text-left"><th class="p-2">তারিখ</th><th class="p-2">অর্ডার/সদস্য</th><th class="p-2">ধরন</th><th class="p-2">পরিমাণ</th><th class="p-2">পদ্ধতি</th><th class="p-2">অবস্থা</th><th class="p-2">কার্যক্রম</th></tr></thead><tbody>${rows.map(x => {
             const st=x.status || 'pending'; const type=x.payment_type==='down_payment'?'প্রাথমিক জমা':(x.payment_type==='installment'?`কিস্তি ${x.installment_no || ''}`:bookEscape(x.payment_type || 'অন্যান্য'));
             const cls=st==='approved'?'status-approved':st==='rejected'?'status-rejected':'status-pending';
-            return `<tr class="border-b"><td class="p-2 whitespace-nowrap">${bookEscape(bookDate(x.payment_date || x.created_at))}</td><td class="p-2">${bookEscape(x.order_id || x.member_id || '-')}</td><td class="p-2">${type}</td><td class="p-2 font-semibold">${Number(x.amount || 0).toLocaleString('bn-BD')} টাকা</td><td class="p-2">${bookEscape(x.payment_method || '-')}</td><td class="p-2"><span class="status-badge ${cls}">${bookStatusLabel(st)}</span></td><td class="p-2 whitespace-nowrap"><button class="btn btn-sm btn-outline" onclick="viewBookPayment('${bookEscape(x.id)}')">বিস্তারিত</button> ${st==='pending' && canManageBookPayments()?`<button class="btn btn-sm btn-success" onclick="approveBookPayment('${bookEscape(x.id)}')">অনুমোদন</button><button class="btn btn-sm btn-danger" onclick="rejectBookPayment('${bookEscape(x.id)}')">বাতিল</button>`:''}</td></tr>`;
+            return `<tr class="border-b"><td class="p-2 whitespace-nowrap">${bookEscape(bookDate(x.payment_date || x.created_at))}</td><td class="p-2">${bookEscape(x.order_id || x.member_id || '-')}</td><td class="p-2">${type}</td><td class="p-2 font-semibold">${Number(x.amount || 0).toLocaleString('bn-BD')} টাকা</td><td class="p-2">${bookEscape(x.payment_method || '-')}</td><td class="p-2"><span class="status-badge ${cls}">${bookStatusLabel(st)}</span></td><td class="p-2 whitespace-nowrap"><button class="btn btn-sm btn-outline" onclick="viewBookPayment('${bookEscape(x.id)}')">বিস্তারিত</button> ${st==='pending' ? `<button class="btn btn-sm btn-success" onclick="approveBookPayment('${bookEscape(x.id)}')">অনুমোদন</button><button class="btn btn-sm btn-danger" onclick="rejectBookPayment('${bookEscape(x.id)}')">বাতিল</button>` : ''}</td></tr>`;
         }).join('')}</tbody></table>`;
     } catch(e) { console.error('Book payment load error:',e); box.innerHTML = `<p class="text-center text-red-600 py-5">পেমেন্ট লোড করা যায়নি: ${bookEscape(e.message)}</p>`; }
 }
+
+async function collectBookPayment() {
+    if (!canManageBookPayments()) return showToast('কিতাবের পেমেন্ট আদায়ের অনুমতি নেই।','error');
+    const orderId = (prompt('অর্ডার নম্বর লিখুন (যেমন ORD-12345678):') || '').trim();
+    if (!orderId) return;
+    const typeChoice = prompt('আদায়ের ধরন লিখুন:\n1 = ডাউন পেমেন্ট\n2 = কিস্তি');
+    if (!['1','2'].includes(String(typeChoice || '').trim())) return;
+    const paymentType = String(typeChoice).trim() === '1' ? 'down_payment' : 'installment';
+    let installmentNo = null;
+    if (paymentType === 'installment') {
+        installmentNo = Number(prompt('কিস্তি নম্বর লিখুন (যেমন 1):'));
+        if (!Number.isInteger(installmentNo) || installmentNo < 1) return showToast('সঠিক কিস্তি নম্বর দিন।','error');
+    }
+    const amount = Number(prompt('আদায়কৃত টাকার পরিমাণ লিখুন (আংশিক টাকাও দেওয়া যাবে):'));
+    if (!Number.isFinite(amount) || amount <= 0) return showToast('সঠিক পরিমাণ লিখুন।','error');
+    const methodChoice = prompt('পেমেন্ট মাধ্যম লিখুন:\ncash = নগদ\nbKash = বিকাশ\nNagad = নগদ\nRocket = রকেট\nbank = ব্যাংক');
+    const paymentMethod = String(methodChoice || '').trim();
+    if (!['cash','bKash','Nagad','Rocket','bank'].includes(paymentMethod)) return showToast('পেমেন্ট মাধ্যম সঠিক নয়।','error');
+    const note = prompt('আদায়ের নোট (ঐচ্ছিক):','এডমিন কর্তৃক সরাসরি আদায়') || '';
+    if (!confirm(`অর্ডার ${orderId} থেকে ৳${amount.toFixed(2)} আদায় সংরক্ষণ করবেন?`)) return;
+    try {
+        const result = await callAdminBookAction('admin-book-collect', {
+            order_id: orderId, amount, payment_method: paymentMethod,
+            payment_type: paymentType, installment_no: installmentNo, note
+        });
+        showToast(`৳${Number(result.payment?.amount || amount).toFixed(2)} আদায় সংরক্ষিত হয়েছে।`,'success');
+        await Promise.all([loadBookPayments(),loadBookSalesReport(),loadBookOrders()]);
+    } catch(e) { console.error('Direct book collection:',e); showToast('আদায় সংরক্ষণ হয়নি: '+e.message,'error'); }
+}
+
 async function viewBookPayment(paymentId) {
     const sb = await initSupabase(); if (!sb) return showToast('ডেটাবেজ সংযোগ পাওয়া যায়নি।','error');
     try {
@@ -4082,29 +4133,17 @@ async function recalculateBookOrderPaid(orderKey) {
 async function approveBookPayment(paymentId) {
     if(!canManageBookPayments()) return showToast('এই কাজের অনুমতি নেই।','error');
     if(!confirm('এই পেমেন্টটি অনুমোদন করবেন?')) return;
-    const sb=await initSupabase(); if(!sb) return showToast('ডেটাবেজ সংযোগ পাওয়া যায়নি।','error');
     try {
-        const {data:p,error:gErr}=await sb.from('book_payments').select('*').eq('id',paymentId).single();
-        if(gErr) throw gErr;
-        if(p.status==='approved') return showToast('পেমেন্টটি আগে থেকেই অনুমোদিত।','info');
-        const {error:uErr}=await sb.from('book_payments').update({status:'approved',approved_by:bookAdminName(),approved_at:new Date().toISOString()}).eq('id',paymentId);
-        if(uErr) throw uErr;
-        if(p.order_id) await recalculateBookOrderPaid(p.order_id);
-        if(p.payment_type==='installment' && p.installment_no && p.order_id) {
-            const {error:iErr}=await sb.from('book_installments').update({paid:true,paid_at:new Date().toISOString(),payment_id:p.id}).eq('order_id',p.order_id).eq('installment_no',p.installment_no);
-            if(iErr) console.warn('Installment row update:',iErr.message);
-        }
-        showToast('পেমেন্ট অনুমোদিত হয়েছে।','success');
+        await callAdminBookAction('admin-book-approve', { payment_id: Number(paymentId) });
+        showToast('পেমেন্ট অনুমোদিত হয়েছে এবং বকেয়া হিসাব আপডেট হয়েছে।','success');
         await Promise.all([loadBookPayments(),loadBookSalesReport(),loadBookOrders()]);
     } catch(e) { console.error('Approve book payment:',e); showToast('অনুমোদন সম্পন্ন হয়নি: '+e.message,'error'); }
 }
 async function rejectBookPayment(paymentId) {
     if(!canManageBookPayments()) return showToast('এই কাজের অনুমতি নেই।','error');
     const reason=prompt('পেমেন্ট বাতিলের কারণ লিখুন:'); if(!reason || !reason.trim()) return;
-    const sb=await initSupabase(); if(!sb) return showToast('ডেটাবেজ সংযোগ পাওয়া যায়নি।','error');
     try {
-        const {error}=await sb.from('book_payments').update({status:'rejected',reject_reason:reason.trim(),rejected_by:bookAdminName(),rejected_at:new Date().toISOString()}).eq('id',paymentId);
-        if(error) throw error;
+        await callAdminBookAction('admin-book-reject', { payment_id: Number(paymentId), reason: reason.trim() });
         showToast('পেমেন্ট বাতিল করা হয়েছে।','success');
         await Promise.all([loadBookPayments(),loadBookSalesReport()]);
     } catch(e) { console.error(e); showToast('পেমেন্ট বাতিল করা যায়নি: '+e.message,'error'); }
