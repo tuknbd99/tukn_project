@@ -838,7 +838,7 @@ Deno.serve(async (req) => {
       .select("id,status")
       .eq("order_id", orderId)
       .eq("payment_type", paymentType)
-      .in("status", ["pending", "approved"]);
+      .eq("status", "pending");
     if (paymentType === "installment") duplicateQuery = duplicateQuery.eq("installment_no", installmentNo);
     const { data: duplicates, error: duplicateError } = await duplicateQuery.limit(1);
     if (duplicateError) {
