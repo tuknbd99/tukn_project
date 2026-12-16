@@ -239,7 +239,8 @@ Deno.serve(async (req) => {
 
     if (body.action === "admin-book-search-orders") {
       const term = typeof body.search === "string" ? body.search.trim() : "";
-      const digits = term.replace(/\D/g, "");
+      const normalizedTerm = term.replace(/[০-৯]/g, (d) => String("০১২৩৪৫৬৭৮৯".indexOf(d))).replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+      const digits = normalizedTerm.replace(/\D/g, "");
       if (!term || term.length > 80) return jsonResponse({ error: "সঠিক অনুসন্ধান লিখুন" }, 400, cors);
       const found = new Map<string, any>();
       const addRows = (rows: any[] | null) => (rows || []).forEach((row) => found.set(String(row.order_id || row.id), row));
@@ -264,10 +265,14 @@ Deno.serve(async (req) => {
         }
       }
       if (digits.length === 4) {
-        // Search the last four digits in both member ID and all known phone columns.
+        // Last-four search supports order number, member ID, and phone fields.
+        const byOrderSuffix = await adminClient.from("book_orders").select("*").ilike("order_id", "%" + digits).limit(20);
+        if (!byOrderSuffix.error) addRows(byOrderSuffix.data);
+        const byNumericOrderSuffix = await adminClient.from("book_orders").select("*").ilike("id", "%" + digits).limit(20);
+        if (!byNumericOrderSuffix.error) addRows(byNumericOrderSuffix.data);
         const byMemberSuffix = await adminClient.from("book_orders").select("*").ilike("member_id", "%" + digits).limit(20);
         if (!byMemberSuffix.error) addRows(byMemberSuffix.data);
-        for (const column of ["student_phone", "mobile", "phone"]) {
+        for (const column of ["student_phone", "mobile", "phone", "student_mobile", "mobile_number"]) {
           const byPhoneSuffix = await adminClient.from("book_orders").select("*").ilike(column, "%" + digits).limit(20);
           if (!byPhoneSuffix.error) addRows(byPhoneSuffix.data);
         }
@@ -361,7 +366,15 @@ Deno.serve(async (req) => {
           payment_method: method, payment_type: paymentType,
           installment_no: paymentType === "installment" ? installmentNo : null,
           slip_number: slipNumber, payment_date: paymentDate, status: "approved",
-          approved_at: paymentDate, approved_by: adminName, receiver_name: adminName,
+          approved_at: paymentDate, approved_by: adminName,
+          sender_mobile: typeof body.sender_mobile === "string" ? body.sender_mobile.trim().slice(0, 30) : null,
+          transaction_id: typeof body.transaction_id === "string" ? body.transaction_id.trim().slice(0, 100) : null,
+          bank_name: typeof body.bank_name === "string" ? body.bank_name.trim().slice(0, 100) : null,
+          branch_name: typeof body.branch_name === "string" ? body.branch_name.trim().slice(0, 100) : null,
+          account_number: typeof body.account_number === "string" ? body.account_number.trim().slice(0, 60) : null,
+          account_name: typeof body.account_name === "string" ? body.account_name.trim().slice(0, 100) : null,
+          receiver_name: typeof body.receiver_name === "string" && body.receiver_name.trim() ? body.receiver_name.trim().slice(0, 100) : adminName,
+          receiver_mobile: typeof body.receiver_mobile === "string" ? body.receiver_mobile.trim().slice(0, 30) : null,
           receiver_id: authUser.id, note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "এডমিন কর্তৃক সরাসরি আদায়"
         })
         .select("*").single();
