@@ -249,6 +249,7 @@ Deno.serve(async (req) => {
       if (paymentType === "installment" && (!Number.isInteger(installmentNo) || installmentNo < 1)) {
         return jsonResponse({ error: "কিস্তি নম্বর নির্বাচন করুন" }, 400, cors);
       }
+      let targetAmount = Number(order.down_payment || 0);
       if (paymentType === "installment") {
         const { data: inst, error: instError } = await adminClient
           .from("book_installments")
@@ -258,7 +259,24 @@ Deno.serve(async (req) => {
           .maybeSingle();
         if (instError || !inst) return jsonResponse({ error: "কিস্তির তথ্য পাওয়া যায়নি" }, 404, cors);
         if (inst.paid) return jsonResponse({ error: "কিস্তিটি ইতিমধ্যে পরিশোধিত" }, 409, cors);
+        targetAmount = Number(inst.amount || 0);
       }
+      let targetQuery = adminClient.from("book_payments").select("amount")
+        .eq("order_id", orderId).eq("payment_type", paymentType).eq("status", "approved");
+      if (paymentType === "installment") targetQuery = targetQuery.eq("installment_no", installmentNo);
+      const { data: targetRows, error: targetError } = await targetQuery;
+      if (targetError) return jsonResponse({ error: "এই কিস্তির পূর্বের আদায় যাচাই করা যায়নি" }, 500, cors);
+      const targetPaid = (targetRows || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+      if (targetPaid + amount > targetAmount + 0.009) {
+        return jsonResponse({ error: "এই ডাউন পেমেন্ট/কিস্তির বাকি পরিমাণের চেয়ে বেশি আদায় করা যাবে না" }, 400, cors);
+      }
+      let pendingQuery = adminClient.from("book_payments").select("id")
+        .eq("order_id", orderId).eq("payment_type", paymentType).eq("status", "pending");
+      if (paymentType === "installment") pendingQuery = pendingQuery.eq("installment_no", installmentNo);
+      const { data: pendingRows, error: pendingError } = await pendingQuery.limit(1);
+      if (pendingError) return jsonResponse({ error: "অপেক্ষমাণ পেমেন্ট যাচাই করা যায়নি" }, 500, cors);
+      if (pendingRows?.length) return jsonResponse({ error: "এই কিস্তির একটি সদস্য-পেমেন্ট অনুমোদনের অপেক্ষায় আছে। আগে সেটি যাচাই/বাতিল করুন।" }, 409, cors);
+
       const { data: approved, error: paidError } = await adminClient
         .from("book_payments").select("amount").eq("order_id", orderId).eq("status", "approved");
       if (paidError) return jsonResponse({ error: "আগের আদায়ের হিসাব যাচাই করা যায়নি" }, 500, cors);
@@ -308,6 +326,27 @@ Deno.serve(async (req) => {
         .from("book_payments").select("*").eq("id", paymentId).maybeSingle();
       if (paymentError || !payment) return jsonResponse({ error: "পেমেন্ট পাওয়া যায়নি" }, 404, cors);
       if (payment.status !== "pending") return jsonResponse({ error: "শুধু অপেক্ষমাণ পেমেন্ট অনুমোদন বা বাতিল করা যাবে" }, 409, cors);
+      if (body.action === "admin-book-approve" && payment.order_id) {
+        const { data: orderForApproval, error: orderReadError } = await adminClient
+          .from("book_orders").select("down_payment").eq("order_id", payment.order_id).maybeSingle();
+        if (orderReadError || !orderForApproval) return jsonResponse({ error: "অর্ডার যাচাই করা যায়নি" }, 404, cors);
+        let dueAmount = Number(orderForApproval.down_payment || 0);
+        let sumQuery = adminClient.from("book_payments").select("amount")
+          .eq("order_id", payment.order_id).eq("payment_type", payment.payment_type).eq("status", "approved");
+        if (payment.payment_type === "installment" && payment.installment_no) {
+          const { data: instForApproval, error: instReadError } = await adminClient.from("book_installments")
+            .select("amount").eq("order_id", payment.order_id).eq("installment_no", payment.installment_no).maybeSingle();
+          if (instReadError || !instForApproval) return jsonResponse({ error: "কিস্তির তথ্য যাচাই করা যায়নি" }, 404, cors);
+          dueAmount = Number(instForApproval.amount || 0);
+          sumQuery = sumQuery.eq("installment_no", payment.installment_no);
+        }
+        const { data: alreadyApproved, error: alreadyError } = await sumQuery;
+        if (alreadyError) return jsonResponse({ error: "আগের অনুমোদিত পেমেন্ট যাচাই করা যায়নি" }, 500, cors);
+        const alreadyAmount = (alreadyApproved || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+        if (alreadyAmount + Number(payment.amount || 0) > dueAmount + 0.009) {
+          return jsonResponse({ error: "এই কিস্তি/ডাউন পেমেন্টের অনুমোদিত অঙ্ক নির্ধারিত টাকার চেয়ে বেশি হয়ে যাবে। আগে অতিরিক্ত বা ডুপ্লিকেট পেমেন্ট যাচাই করুন।" }, 409, cors);
+        }
+      }
       const now = new Date().toISOString();
       const patch = body.action === "admin-book-approve"
         ? { status: "approved", approved_at: now, approved_by: adminName }
