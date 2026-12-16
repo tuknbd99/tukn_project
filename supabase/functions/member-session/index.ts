@@ -240,7 +240,7 @@ Deno.serve(async (req) => {
     if (body.action === "admin-book-search-receiver") {
       const rawMobile = typeof body.mobile === "string" ? body.mobile.trim() : "";
       const normalized = rawMobile.replace(/[০-৯]/g, (d) => String("০১২৩৪৫৬৭৮৯".indexOf(d))).replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
-      const digits = normalized.replace(/\\D/g, "");
+      const digits = normalized.replace(/\D/g, "");
       if (digits.length < 10 || digits.length > 14) return jsonResponse({ error: "সঠিক মোবাইল নম্বর লিখুন" }, 400, cors);
       const last10 = digits.slice(-10);
       const candidates = new Set([digits, last10, "0" + last10, "88" + last10, "880" + last10]);
@@ -257,7 +257,7 @@ Deno.serve(async (req) => {
         if (error) return jsonResponse({ error: "সদস্যের তথ্য খুঁজতে সমস্যা হয়েছে" }, 500, cors);
         matches = data || [];
       }
-      const member = matches.find((row) => String(row.mobile || "").replace(/\\D/g, "").endsWith(last10));
+      const member = matches.find((row) => String(row.mobile || "").replace(/\D/g, "").endsWith(last10));
       if (!member) return jsonResponse({ error: "এই মোবাইল নম্বরে কোনো সক্রিয় সদস্য পাওয়া যায়নি" }, 404, cors);
       return jsonResponse({ member }, 200, cors);
     }
