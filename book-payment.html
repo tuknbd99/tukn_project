@@ -506,6 +506,13 @@ let currentMember = null;
 let paymentType = null;
 let selectedInstallment = null;
 let allInstallments = [];
+let allApprovedBookPayments = [];
+
+function approvedBookPaid(type, installmentNo = null) {
+    return allApprovedBookPayments
+        .filter(p => p.payment_type === type && (type !== 'installment' || Number(p.installment_no) === Number(installmentNo)))
+        .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+}
 
 // ============================================================
 // INIT SUPABASE
@@ -713,23 +720,22 @@ function selectPaymentType(type) {
         document.getElementById('downBtn').classList.add('border-emerald-500', 'bg-emerald-50');
         document.getElementById('installmentSelectSection').style.display = 'none';
         
-        const downAmount = Math.round((currentOrder?.total_price || 0) / 3);
-        const totalPrice = currentOrder?.total_price || 0;
-        
+        const totalPrice = Number(currentOrder?.total_price || 0);
+        const requiredDown = Number(currentOrder?.down_payment || Math.round(totalPrice / 3));
+        const downPaid = approvedBookPaid('down_payment');
+        const downAmount = Math.max(0, Math.round((requiredDown - downPaid) * 100) / 100);
+
         document.getElementById('amountDisplay').innerHTML = formatCurrency(downAmount);
         document.getElementById('paymentTypeLabel').innerHTML = '💵 ডাউন পেমেন্ট';
         document.getElementById('baseAmountLabel').innerHTML = formatCurrency(downAmount);
         document.getElementById('totalAmountLabel').innerHTML = formatCurrency(downAmount);
         document.getElementById('lateFeeRow').style.display = 'none';
         document.getElementById('instructionsText').innerHTML = `
-            📌 ডাউন পেমেন্ট: মোট মূল্য <strong>${formatCurrency(totalPrice)}</strong> এর ১/৩ অংশ 
-            <strong>${formatCurrency(downAmount)}</strong> পরিশোধ করতে হবে।<br>
-            ⚠️ ডাউন পেমেন্ট完成后ই কিতাব সংগ্রহ করতে পারবেন।
+            📌 মোট মূল্য <strong>${formatCurrency(totalPrice)}</strong>। নির্ধারিত ডাউন পেমেন্ট <strong>${formatCurrency(requiredDown)}</strong>।
+            ইতিমধ্যে জমা <strong>${formatCurrency(downPaid)}</strong>; এখন বাকি <strong>${formatCurrency(downAmount)}</strong>।
         `;
-        
-        // Check if down payment already paid
-        if (currentOrder?.down_payment_paid) {
-            document.getElementById('instructionsText').innerHTML += `<br><span class="text-emerald-600 font-bold">✅ ডাউন পেমেন্ট ইতিমধ্যে পরিশোধিত!</span>`;
+        if (downAmount <= 0.009) {
+            document.getElementById('instructionsText').innerHTML += `<br><span class="text-emerald-600 font-bold">✅ ডাউন পেমেন্ট সম্পূর্ণ পরিশোধিত!</span>`;
         }
         
     } else {
@@ -746,19 +752,23 @@ async function loadInstallments(orderId) {
     try {
         const response = await callMemberBookAction('list-book-installments', { order_id: orderId });
         allInstallments = response.installments || [];
+        allApprovedBookPayments = response.approved_payments || [];
         const select = document.getElementById('installmentSelect');
         const totalInstallments = currentOrder?.installment_months || 0;
         select.innerHTML = '<option value="">-- নির্বাচন করুন --</option>';
-        const paidNos = allInstallments.filter(i => i.paid).map(i => i.installment_no);
         for (let i = 1; i <= totalInstallments; i++) {
-            const paid = paidNos.includes(i);
+            const inst = allInstallments.find(row => Number(row.installment_no) === i);
+            const paid = approvedBookPaid('installment', i);
+            const due = Math.max(0, Number(inst?.amount || 0) - paid);
+            const complete = due <= 0.009;
             const option = document.createElement('option');
             option.value = i;
-            option.textContent = `কিস্তি #${i} ${paid ? '✅' : '⏳ বাকি'}`;
-            option.disabled = paid;
+            option.textContent = `কিস্তি #${i} ${complete ? '✅ পরিশোধিত' : paid > 0 ? '◐ আংশিক বাকি' : '⏳ বাকি'}`;
+            option.disabled = complete;
             select.appendChild(option);
         }
         updateEMISection();
+        if (paymentType === 'down') selectPaymentType('down');
     } catch(e) {
         console.error('Load installments error:', e);
         showToast(e.message || 'কিস্তির তথ্য লোড করা যায়নি', 'error');
@@ -771,50 +781,49 @@ async function loadInstallments(orderId) {
 function updateEMISection() {
     const monthlyAmount = Number(currentOrder?.monthly_payment || 0);
     const totalDue = allInstallments.reduce((sum, i) => sum + Number(i.amount || 0), 0);
-    const paidAmount = allInstallments.filter(i => i.paid).reduce((sum, i) => sum + Number(i.amount || 0), 0);
+    const paidAmount = approvedBookPaid('installment');
     const remaining = Math.max(0, totalDue - paidAmount);
-    const totalLateFee = allInstallments.reduce((sum, i) => sum + (i.late_fee_amount || 0), 0);
-    
+    const totalLateFee = allApprovedBookPayments
+        .filter(p => p.payment_type === 'installment')
+        .reduce((sum, p) => sum + Number(p.late_fee || 0), 0);
+
     document.getElementById('emiMonthly').innerHTML = formatCurrency(monthlyAmount);
     document.getElementById('emiPaid').innerHTML = formatCurrency(paidAmount);
     document.getElementById('emiRemaining').innerHTML = formatCurrency(remaining);
     document.getElementById('emiLateFee').innerHTML = formatCurrency(totalLateFee);
-    
-    // Table
+
     const tbody = document.getElementById('installmentBody');
     if (!tbody) return;
-    
     let html = '';
     for (let i = 1; i <= (currentOrder?.installment_months || 0); i++) {
-        const inst = allInstallments.find(inst => inst.installment_no === i);
-        const isPaid = inst?.paid || false;
-        const lateFee = inst?.late_fee_amount || 0;
-        
+        const inst = allInstallments.find(row => Number(row.installment_no) === i);
+        const amount = Number(inst?.amount || monthlyAmount);
+        const paid = approvedBookPaid('installment', i);
+        const balance = Math.max(0, amount - paid);
+        const lateFee = allApprovedBookPayments
+            .filter(p => p.payment_type === 'installment' && Number(p.installment_no) === i)
+            .reduce((sum, p) => sum + Number(p.late_fee || 0), 0);
         let statusClass = 'text-amber-600';
         let statusText = '⏳ বাকি';
-        if (isPaid && lateFee > 0) {
-            statusClass = 'text-red-600 font-bold';
-            statusText = '⚠️ বিলম্বিত';
-        } else if (isPaid) {
+        if (balance <= 0.009) {
             statusClass = 'text-emerald-600 font-bold';
-            statusText = '✅ পরিশোধিত';
+            statusText = lateFee > 0 ? '✅ বিলম্বসহ পরিশোধিত' : '✅ পরিশোধিত';
+        } else if (paid > 0) {
+            statusClass = 'text-blue-600 font-bold';
+            statusText = '◐ আংশিক পরিশোধ';
         }
-        
         const dueDate = inst?.due_date ? formatDate(inst.due_date) : '-';
-        const amount = inst?.amount || monthlyAmount;
-        
         html += `
             <tr class="border-b">
                 <td class="p-2">#${i}</td>
                 <td class="p-2">${dueDate}</td>
                 <td class="p-2">${formatCurrency(amount)}</td>
+                <td class="p-2">${formatCurrency(paid)}</td>
+                <td class="p-2">${formatCurrency(balance)}</td>
                 <td class="p-2 ${lateFee > 0 ? 'text-red-600' : ''}">${lateFee > 0 ? formatCurrency(lateFee) : '-'}</td>
-                <td class="p-2">${formatCurrency(amount + lateFee)}</td>
                 <td class="p-2 ${statusClass}">${statusText}</td>
-            </tr>
-        `;
+            </tr>`;
     }
-    
     tbody.innerHTML = html;
     document.getElementById('emiSection').classList.remove('hidden');
 }
@@ -826,68 +835,55 @@ function onInstallmentChange() {
     const val = parseInt(document.getElementById('installmentSelect').value);
     if (val > 0) {
         selectedInstallment = val;
-        const monthlyAmount = currentOrder?.monthly_payment || 0;
         const infoDiv = document.getElementById('installmentInfo');
         infoDiv.classList.remove('hidden');
-        
-        const inst = allInstallments.find(i => i.installment_no === val);
+        const inst = allInstallments.find(i => Number(i.installment_no) === val);
+        const installmentAmount = Number(inst?.amount || currentOrder?.monthly_payment || 0);
+        const paidSoFar = approvedBookPaid('installment', val);
+        const remainingAmount = Math.max(0, Math.round((installmentAmount - paidSoFar) * 100) / 100);
         const dueDate = inst?.due_date ? formatDate(inst.due_date) : 'নির্ধারিত নয়';
-        
-        // Check late fee
         let lateFee = 0;
-        let totalAmount = monthlyAmount;
+        let totalAmount = remainingAmount;
         let isLate = false;
-        
-        if (inst?.due_date) {
-            const due = new Date(inst.due_date);
+        if (remainingAmount > 0 && inst?.due_date) {
+            const due = new Date(inst.due_date + 'T00:00:00');
             const now = new Date();
             if (now > due) {
                 const diffMonths = Math.floor((now - due) / (30 * 24 * 60 * 60 * 1000));
                 if (diffMonths > 0) {
-                    lateFee = Math.round(monthlyAmount * 0.02 * diffMonths);
-                    totalAmount = monthlyAmount + lateFee;
+                    lateFee = Math.round(remainingAmount * 0.02 * diffMonths);
+                    totalAmount = remainingAmount + lateFee;
                     isLate = true;
                 }
             }
         }
-        
         infoDiv.innerHTML = `
             <div class="bg-purple-50 p-3 rounded-lg border border-purple-200">
                 <p class="font-semibold text-purple-700">📋 কিস্তি #${val} এর তথ্য</p>
                 <div class="grid grid-cols-2 gap-2 text-sm mt-2">
-                    <div><span class="text-gray-500">মাসিক কিস্তি:</span> <strong>${formatCurrency(monthlyAmount)}</strong></div>
+                    <div><span class="text-gray-500">নির্ধারিত কিস্তি:</span> <strong>${formatCurrency(installmentAmount)}</strong></div>
                     <div><span class="text-gray-500">নির্ধারিত তারিখ:</span> <strong>${dueDate}</strong></div>
-                    <div><span class="text-gray-500">পরিশোধিত:</span> <strong class="text-emerald-600">${formatCurrency(currentOrder?.total_paid || 0)}</strong></div>
-                    <div><span class="text-gray-500">বাকি:</span> <strong class="text-red-600">${formatCurrency((currentOrder?.total_price || 0) - (currentOrder?.total_paid || 0))}</strong></div>
+                    <div><span class="text-gray-500">আগে পরিশোধ:</span> <strong class="text-emerald-600">${formatCurrency(paidSoFar)}</strong></div>
+                    <div><span class="text-gray-500">এখন বাকি:</span> <strong class="text-red-600">${formatCurrency(remainingAmount)}</strong></div>
                 </div>
-                ${isLate ? `<div class="mt-2 p-2 bg-red-50 rounded-lg border border-red-200 text-red-700 text-sm">
-                    ⚠️ এই কিস্তিটি বিলম্বিত! বিলম্ব ফি: <strong>${formatCurrency(lateFee)}</strong>
-                </div>` : ''}
-            </div>
-        `;
-        
+                ${isLate ? `<div class="mt-2 p-2 bg-red-50 rounded-lg border border-red-200 text-red-700 text-sm">⚠️ বিলম্ব ফি: <strong>${formatCurrency(lateFee)}</strong></div>` : ''}
+            </div>`;
         document.getElementById('amountDisplay').innerHTML = formatCurrency(totalAmount);
         document.getElementById('paymentTypeLabel').innerHTML = `📅 কিস্তি #${val}`;
-        document.getElementById('baseAmountLabel').innerHTML = formatCurrency(monthlyAmount);
+        document.getElementById('baseAmountLabel').innerHTML = formatCurrency(remainingAmount);
         document.getElementById('totalAmountLabel').innerHTML = formatCurrency(totalAmount);
-        
         if (isLate) {
             document.getElementById('lateFeeRow').style.display = 'flex';
             document.getElementById('lateFeeLabel').innerHTML = formatCurrency(lateFee);
-            document.getElementById('instructionsText').innerHTML = `
-                ⚠️ <strong>বিলম্ব ফি প্রযোজ্য!</strong><br>
-                এই কিস্তিটি বিলম্বিত হয়েছে। বিলম্ব ফি: <strong class="text-red-600">${formatCurrency(lateFee)}</strong> (২% হারে)<br>
-                মোট পরিশোধ: <strong class="text-emerald-600">${formatCurrency(totalAmount)}</strong>
-            `;
+            document.getElementById('instructionsText').innerHTML = `⚠️ বিলম্ব ফি প্রযোজ্য: ${formatCurrency(lateFee)}। মোট পরিশোধ: ${formatCurrency(totalAmount)}`;
         } else {
             document.getElementById('lateFeeRow').style.display = 'none';
-            document.getElementById('instructionsText').innerHTML = `
-                ✅ এই কিস্তিটি সময়মতো পরিশোধ করতে পারবেন।<br>
-                নির্ধারিত তারিখ: <strong>${dueDate}</strong>
-            `;
+            document.getElementById('instructionsText').innerHTML = remainingAmount <= 0.009
+                ? '✅ এই কিস্তি সম্পূর্ণ পরিশোধিত।'
+                : `এই কিস্তির অবশিষ্ট ${formatCurrency(remainingAmount)} পরিশোধ করুন। নির্ধারিত তারিখ: ${dueDate}`;
         }
-        
     } else {
+        selectedInstallment = null;
         document.getElementById('installmentInfo').classList.add('hidden');
     }
 }
