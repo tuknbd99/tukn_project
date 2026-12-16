@@ -237,6 +237,52 @@ Deno.serve(async (req) => {
       return jsonResponse({ payments: data || [] }, 200, cors);
     }
 
+    if (body.action === "admin-book-search-orders") {
+      const term = typeof body.search === "string" ? body.search.trim() : "";
+      const digits = term.replace(/\\D/g, "");
+      if (!term || term.length > 80) return jsonResponse({ error: "সঠিক অনুসন্ধান লিখুন" }, 400, cors);
+      const found = new Map<string, any>();
+      const addRows = (rows: any[] | null) => (rows || []).forEach((row) => found.set(String(row.order_id || row.id), row));
+      const exactOrder = await adminClient.from("book_orders").select("*").eq("order_id", term).limit(10);
+      if (!exactOrder.error) addRows(exactOrder.data);
+      if (/^\\d+$/.test(term)) {
+        const numericId = await adminClient.from("book_orders").select("*").eq("id", Number(term)).limit(10);
+        if (!numericId.error) addRows(numericId.data);
+      }
+      if (digits.length >= 8) {
+        const byMobile = await adminClient.from("book_orders").select("*").eq("mobile", digits).limit(10);
+        if (!byMobile.error) addRows(byMobile.data);
+      }
+      if (digits.length === 4) {
+        const byMemberSuffix = await adminClient.from("book_orders").select("*").ilike("member_id", "%" + digits).limit(20);
+        if (byMemberSuffix.error) return jsonResponse({ error: "সদস্য আইডি দিয়ে খোঁজা যায়নি" }, 500, cors);
+        addRows(byMemberSuffix.data);
+      }
+      return jsonResponse({ orders: Array.from(found.values()).slice(0, 20) }, 200, cors);
+    }
+
+    if (body.action === "admin-book-get-order-due") {
+      const orderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
+      if (!orderId) return jsonResponse({ error: "অর্ডার নম্বর প্রয়োজন" }, 400, cors);
+      const { data: order, error: orderError } = await adminClient.from("book_orders")
+        .select("order_id,member_id,student_name,mobile,total_price,down_payment,total_paid,remaining")
+        .eq("order_id", orderId).maybeSingle();
+      if (orderError || !order) return jsonResponse({ error: "অর্ডার পাওয়া যায়নি" }, 404, cors);
+      const [{ data: installments, error: installmentError }, { data: payments, error: paymentsError }] = await Promise.all([
+        adminClient.from("book_installments").select("installment_no,amount,paid").eq("order_id", orderId).order("installment_no", { ascending: true }),
+        adminClient.from("book_payments").select("amount,payment_type,installment_no,status").eq("order_id", orderId).in("status", ["approved","pending"])
+      ]);
+      if (installmentError || paymentsError) return jsonResponse({ error: "কিস্তি/পেমেন্টের হিসাব পড়া যায়নি" }, 500, cors);
+      const rows = payments || [];
+      const paidFor = (type: string, no?: number) => rows.filter((p) => p.payment_type === type && p.status === "approved" && (type !== "installment" || Number(p.installment_no) === Number(no))).reduce((sum,p)=>sum+Number(p.amount||0),0);
+      const pendingFor = (type: string, no?: number) => rows.some((p) => p.payment_type === type && p.status === "pending" && (type !== "installment" || Number(p.installment_no) === Number(no)));
+      return jsonResponse({
+        order,
+        down_payment: { amount: Number(order.down_payment || 0), paid_amount: paidFor("down_payment"), has_pending: pendingFor("down_payment") },
+        installments: (installments || []).map((inst) => ({ ...inst, paid_amount: paidFor("installment", Number(inst.installment_no)), has_pending: pendingFor("installment", Number(inst.installment_no)) }))
+      }, 200, cors);
+    }
+
     if (body.action === "admin-book-collect") {
       const orderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
       const amount = Number(body.amount);
