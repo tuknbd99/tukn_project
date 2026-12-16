@@ -264,9 +264,13 @@ Deno.serve(async (req) => {
         }
       }
       if (digits.length === 4) {
+        // Search the last four digits in both member ID and all known phone columns.
         const byMemberSuffix = await adminClient.from("book_orders").select("*").ilike("member_id", "%" + digits).limit(20);
-        if (byMemberSuffix.error) return jsonResponse({ error: "সদস্য আইডি দিয়ে খোঁজা যায়নি" }, 500, cors);
-        addRows(byMemberSuffix.data);
+        if (!byMemberSuffix.error) addRows(byMemberSuffix.data);
+        for (const column of ["student_phone", "mobile", "phone"]) {
+          const byPhoneSuffix = await adminClient.from("book_orders").select("*").ilike(column, "%" + digits).limit(20);
+          if (!byPhoneSuffix.error) addRows(byPhoneSuffix.data);
+        }
       }
       return jsonResponse({ orders: Array.from(found.values()).slice(0, 20) }, 200, cors);
     }
