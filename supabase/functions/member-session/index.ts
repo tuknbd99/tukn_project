@@ -165,7 +165,7 @@ Deno.serve(async (req) => {
   // The service-role client is used only after checking the user's admin row and permission.
   if (typeof body.action === "string" && body.action.startsWith("admin-book-")) {
     const authorization = req.headers.get("Authorization") || "";
-    const accessToken = authorization.replace(/^Bearer\\s+/i, "").trim();
+    const accessToken = authorization.replace(/^Bearer\s+/i, "").trim();
     if (!accessToken) return jsonResponse({ error: "এডমিন সেশন পাওয়া যায়নি" }, 401, cors);
     const { data: authResult, error: authError } = await adminClient.auth.getUser(accessToken);
     const authUser = authResult?.user;
@@ -219,6 +219,14 @@ Deno.serve(async (req) => {
       if (updateError) throw updateError;
       return { total_paid: totalPaid, remaining };
     };
+
+    if (body.action === "admin-book-get-payment") {
+      const paymentId = Number(body.payment_id);
+      if (!Number.isInteger(paymentId) || paymentId <= 0) return jsonResponse({ error: "পেমেন্ট আইডি সঠিক নয়" }, 400, cors);
+      const { data, error } = await adminClient.from("book_payments").select("*").eq("id", paymentId).maybeSingle();
+      if (error || !data) return jsonResponse({ error: "পেমেন্ট পাওয়া যায়নি" }, 404, cors);
+      return jsonResponse({ payment: data }, 200, cors);
+    }
 
     if (body.action === "admin-book-list-payments") {
       const status = typeof body.status === "string" ? body.status : "all";
