@@ -250,8 +250,18 @@ Deno.serve(async (req) => {
         if (!numericId.error) addRows(numericId.data);
       }
       if (digits.length >= 8) {
-        const byMobile = await adminClient.from("book_orders").select("*").eq("mobile", digits).limit(10);
-        if (!byMobile.error) addRows(byMobile.data);
+        // Older and newer order forms use different phone column names and formats.
+        const phoneCandidates = new Set([digits, term, digits.startsWith("880") ? "0" + digits.slice(3) : digits.startsWith("0") ? "88" + digits.slice(1) : digits]);
+        const phoneColumns = ["student_phone", "mobile", "phone"];
+        for (const column of phoneColumns) {
+          for (const phone of phoneCandidates) {
+            const byPhone = await adminClient.from("book_orders").select("*").eq(column, phone).limit(20);
+            if (!byPhone.error) addRows(byPhone.data);
+          }
+          // Also match stored values containing punctuation or a country prefix.
+          const byPhoneLike = await adminClient.from("book_orders").select("*").ilike(column, "%" + digits.slice(-10) + "%").limit(20);
+          if (!byPhoneLike.error) addRows(byPhoneLike.data);
+        }
       }
       if (digits.length === 4) {
         const byMemberSuffix = await adminClient.from("book_orders").select("*").ilike("member_id", "%" + digits).limit(20);
