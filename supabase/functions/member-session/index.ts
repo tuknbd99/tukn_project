@@ -119,6 +119,23 @@ Deno.serve(async (req) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
+  // Public, privacy-limited order tracking. No member or payment data is returned.
+  if (body.action === "track-book-order") {
+    const trackingCode = typeof body.tracking_code === "string"
+      ? body.tracking_code.trim().toUpperCase()
+      : "";
+    if (!/^TKN-[A-F0-9]{16}$/.test(trackingCode)) {
+      return jsonResponse({ error: "ট্র্যাকিং নম্বর সঠিক নয়" }, 400, cors);
+    }
+    const { data, error } = await adminClient
+      .from("book_order_fulfillment")
+      .select("order_id,tracking_code,fulfillment_status,carrier_name,shipped_at,delivered_at,updated_at")
+      .eq("tracking_code", trackingCode)
+      .maybeSingle();
+    if (error || !data) return jsonResponse({ error: "এই ট্র্যাকিং নম্বরে কোনো অর্ডার পাওয়া যায়নি" }, 404, cors);
+    return jsonResponse({ tracking: data }, 200, cors);
+  }
+
   if (body.action === "issue") {
     const username = typeof body.username === "string" ? body.username.trim() : "";
     const password = typeof body.password === "string" ? body.password : "";
@@ -186,6 +203,63 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: "কিতাবের পেমেন্ট আদায়/অনুমোদনের অনুমতি নেই" }, 403, cors);
     }
     const adminName = String(admin.full_name || admin.username || "এডমিন");
+    if (body.action === "admin-book-fulfillment-get") {
+      const orderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
+      if (!orderId || orderId.length > 100) return jsonResponse({ error: "অর্ডার নম্বর সঠিক নয়" }, 400, cors);
+      const { data: order, error: orderError } = await adminClient
+        .from("book_orders").select("order_id,books,student_name,student_phone,delivery_method,delivery_info")
+        .eq("order_id", orderId).maybeSingle();
+      if (orderError || !order) return jsonResponse({ error: "অর্ডার পাওয়া যায়নি" }, 404, cors);
+      const { data: fulfillment, error } = await adminClient
+        .from("book_order_fulfillment").select("*").eq("order_id", orderId).maybeSingle();
+      if (error) return jsonResponse({ error: "ডেলিভারি তথ্য লোড করা যায়নি। Migration প্রয়োগ হয়েছে কি না যাচাই করুন।" }, 500, cors);
+      return jsonResponse({ order, fulfillment }, 200, cors);
+    }
+
+    if (body.action === "admin-book-fulfillment-update") {
+      const orderId = typeof body.order_id === "string" ? body.order_id.trim() : "";
+      const allowedStatuses = ["not_started", "packing", "packed", "shipped", "in_transit", "delivered", "delivery_failed", "returned"];
+      const status = typeof body.fulfillment_status === "string" ? body.fulfillment_status : "";
+      if (!orderId || orderId.length > 100 || !allowedStatuses.includes(status)) {
+        return jsonResponse({ error: "অর্ডার নম্বর অথবা ডেলিভারি স্ট্যাটাস সঠিক নয়" }, 400, cors);
+      }
+      const { data: order, error: orderError } = await adminClient
+        .from("book_orders").select("order_id").eq("order_id", orderId).maybeSingle();
+      if (orderError || !order) return jsonResponse({ error: "অর্ডার পাওয়া যায়নি" }, 404, cors);
+      const rawItems = Array.isArray(body.packing_items) ? body.packing_items : [];
+      if (rawItems.length > 150) return jsonResponse({ error: "প্যাকিং তালিকায় অতিরিক্ত আইটেম রয়েছে" }, 400, cors);
+      const packingItems = rawItems.map((item: any) => ({
+        title: String(item?.title || "").trim().slice(0, 250),
+        quantity: Math.max(1, Math.min(999, Number(item?.quantity) || 1)),
+        checked: item?.checked === true
+      })).filter((item: any) => item.title);
+      const carrierName = typeof body.carrier_name === "string" ? body.carrier_name.trim().slice(0, 120) : null;
+      const carrierReference = typeof body.carrier_tracking_reference === "string"
+        ? body.carrier_tracking_reference.trim().slice(0, 120) : null;
+      if (["packed", "shipped", "in_transit", "delivered"].includes(status) &&
+          packingItems.some((item: any) => !item.checked)) {
+        return jsonResponse({ error: "সব কিতাব প্যাকিং চেকলিস্টে নিশ্চিত না করে পরবর্তী ধাপে যাওয়া যাবে না" }, 400, cors);
+      }
+      const now = new Date().toISOString();
+      const payload: Record<string, unknown> = {
+        order_id: orderId,
+        fulfillment_status: status,
+        packing_items: packingItems,
+        packing_note: typeof body.packing_note === "string" ? body.packing_note.trim().slice(0, 1000) : null,
+        carrier_name: carrierName,
+        carrier_tracking_reference: carrierReference,
+        last_updated_by: authUser.id
+      };
+      if (status === "shipped" && !body.shipped_at) payload.shipped_at = now;
+      if (status === "delivered" && !body.delivered_at) payload.delivered_at = now;
+      const { data, error } = await adminClient
+        .from("book_order_fulfillment")
+        .upsert(payload, { onConflict: "order_id" })
+        .select("*").single();
+      if (error) return jsonResponse({ error: "ডেলিভারি তথ্য সংরক্ষণ করা যায়নি। Migration প্রয়োগ হয়েছে কি না যাচাই করুন।" }, 500, cors);
+      return jsonResponse({ fulfillment: data }, 200, cors);
+    }
+
 
     const refreshOrderTotals = async (orderId: string) => {
       const { data: approved, error: approvedError } = await adminClient
