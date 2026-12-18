@@ -3550,6 +3550,16 @@
     .event-archive-detail { flex:0 0 auto;border:0;border-radius:18px;background:#059669;color:#fff;padding:7px 11px;font-size:11px;cursor:pointer; }
     @media(max-width:520px) { .event-archive-card { gap:8px; } .event-archive-date { flex-basis:48px; } .event-archive-detail { padding:7px 9px; } }
     
+
+/* TUKNBD priority notice presentation */
+.homepage-urgent-notice{margin:10px 0;padding:14px 16px;border:2px solid #dc2626;border-left-width:7px;border-radius:12px;background:linear-gradient(135deg,#fff1f2,#fff7ed);color:#7f1d1d;box-shadow:0 5px 18px rgba(220,38,38,.12)}
+.homepage-urgent-notice[hidden]{display:none!important}
+.homepage-urgent-notice strong{display:inline-block;margin-bottom:5px;color:#b91c1c;font-size:13px;letter-spacing:.02em}
+.homepage-urgent-title{font-size:17px;font-weight:800;margin:2px 0 5px}
+.homepage-urgent-notice p{margin:0 0 6px;white-space:pre-wrap;line-height:1.55}
+.homepage-urgent-notice small{font-size:11px;color:#991b1b}
+.homepage-notice-card.is-urgent{border-left:5px solid #dc2626;background:#fff7f7}
+.homepage-notice-card.is-important{border-left:5px solid #d97706;background:#fffbeb}
 </style>
 </head>
 <body>
@@ -3879,6 +3889,7 @@
 <!-- ===== হোমপেজ নোটিশ ও আর্কাইভ ===== -->
 <aside id="homepageNoticeRail" class="homepage-notice-rail" aria-label="নোটিশ ও নোটিশ আর্কাইভ">
     <div class="homepage-notice-head"><i class="fas fa-bullhorn"></i><span>নোটিশ</span></div>
+    <section id="homepageUrgentNotice" class="homepage-urgent-notice" hidden aria-live="assertive"></section>
     <section class="homepage-latest-notice">
         <div class="homepage-latest-label"><i class="fas fa-star"></i> নতুন নোটিশ</div>
         <div id="homepageLatestNotice"><div class="homepage-notice-empty">নোটিশ লোড হচ্ছে...</div></div>
@@ -4455,14 +4466,22 @@
                 .select('id,title,message,type,created_at,expires_at,status,target_audience,priority')
                 .eq('status', 'active')
                 .eq('target_audience', 'all')
+                .order('priority', { ascending: false })
                 .order('created_at', { ascending: false });
             if (error) throw error;
-            const notices = data || [];
+            const notices = (data || []).slice().sort((a, b) =>
+                (Number(b.priority || 0) - Number(a.priority || 0)) ||
+                (new Date(b.created_at || 0) - new Date(a.created_at || 0))
+            );
+            const urgentEl = document.getElementById('homepageUrgentNotice');
             const makeCard = (notice, isLatest) => {
                 const card = document.createElement('article');
-                card.className = isLatest ? 'homepage-notice-card homepage-latest-card' : 'homepage-notice-card';
+                const priority = Number(notice.priority || 0);
+                const urgent = priority >= 6;
+                const important = priority >= 5 && !urgent;
+                card.className = 'homepage-notice-card' + (isLatest ? ' homepage-latest-card' : '') + (urgent ? ' is-urgent' : important ? ' is-important' : '');
                 const title = document.createElement('h4');
-                title.textContent = notice.title || 'নোটিশ';
+                title.textContent = (urgent ? '🚨 জরুরি: ' : important ? '⭐ গুরুত্বপূর্ণ: ' : '') + (notice.title || 'নোটিশ');
                 const message = document.createElement('p');
                 message.textContent = notice.message || '';
                 const date = document.createElement('small');
@@ -4482,6 +4501,23 @@
                 return;
             }
 
+            const urgentNotice = notices.find(n => Number(n.priority || 0) >= 6);
+            if (urgentEl) {
+                urgentEl.replaceChildren();
+                urgentEl.hidden = !urgentNotice;
+                if (urgentNotice) {
+                    const label = document.createElement('strong');
+                    label.textContent = '🚨 জরুরি ঘোষণা';
+                    const heading = document.createElement('div');
+                    heading.className = 'homepage-urgent-title';
+                    heading.textContent = urgentNotice.title || 'জরুরি নোটিশ';
+                    const body = document.createElement('p');
+                    body.textContent = urgentNotice.message || '';
+                    const date = document.createElement('small');
+                    date.textContent = urgentNotice.created_at ? new Date(urgentNotice.created_at).toLocaleDateString('bn-BD') : '';
+                    urgentEl.append(label, heading, body, date);
+                }
+            }
             latestEl.appendChild(makeCard(notices[0], true));
             const archive = notices.slice(1);
             if (!archive.length) {
@@ -5643,13 +5679,16 @@
         if (!sb) { ticker.textContent = 'নোটিশ এখন লোড করা যাচ্ছে না'; return; }
         try {
             const { data, error } = await sb.from('notices')
-                .select('id,title,message,created_at,expires_at,status,target_audience')
+                .select('id,title,message,created_at,expires_at,status,target_audience,priority')
                 .eq('status', 'active')
                 .eq('target_audience', 'all')
+                .order('priority', { ascending: false })
                 .order('created_at', { ascending: false });
             if (error) throw error;
             const now = Date.now();
-            const current = (data || []).filter(n => !n.expires_at || new Date(n.expires_at).getTime() > now);
+            const current = (data || [])
+                .filter(n => !n.expires_at || new Date(n.expires_at).getTime() > now)
+                .sort((a, b) => (Number(b.priority || 0) - Number(a.priority || 0)) || (new Date(b.created_at || 0) - new Date(a.created_at || 0)));
             if (!current.length) {
                 ticker.textContent = 'এখন কোনো চলমান নোটিশ নেই';
                 ticker.style.animation = 'none';
