@@ -98,7 +98,7 @@ Deno.serve(async (req) => {
   const month = firstValue(record, ["month"]);
   const year = firstValue(record, ["year"]);
   const method = firstValue(record, ["payment_method", "method"]);
-  const subject = firstValue(record, ["subject", "title", "reason", "note"]);
+  const subject = firstValue(record, ["subject", "title"]);
 
   const lines = [
     "<b>🔔 TUKNBD প্রশাসনিক নোটিফিকেশন</b>",
