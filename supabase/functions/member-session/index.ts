@@ -119,27 +119,45 @@ Deno.serve(async (req) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  // Public, privacy-limited order tracking. No member or payment data is returned.
+  // Public, privacy-limited order tracking by the existing unique order ID.
+  // No member, address, contact, book-list or payment data is returned.
   if (body.action === "track-book-order") {
-    const trackingCode = typeof body.tracking_code === "string"
+    const orderCode = typeof body.tracking_code === "string"
       ? body.tracking_code.trim().toUpperCase()
       : "";
-    if (!/^TKN-[A-F0-9]{16}$/.test(trackingCode)) {
-      return jsonResponse({ error: "ট্র্যাকিং নম্বর সঠিক নয়" }, 400, cors);
+    if (!/^ORD-[A-Z0-9-]{4,40}$/.test(orderCode)) {
+      return jsonResponse({ error: "অর্ডার/ট্র্যাকিং নম্বর সঠিক নয়" }, 400, cors);
     }
-    const { data, error } = await adminClient
+    const { data: order, error: orderError } = await adminClient
+      .from("book_orders").select("order_id").eq("order_id", orderCode).maybeSingle();
+    if (orderError || !order) return jsonResponse({ error: "এই অর্ডার নম্বরে কোনো অর্ডার পাওয়া যায়নি" }, 404, cors);
+
+    const { data: fulfillment, error: fulfillmentError } = await adminClient
       .from("book_order_fulfillment")
-      .select("order_id,tracking_code,fulfillment_status,carrier_name,shipped_at,delivered_at,updated_at")
-      .eq("tracking_code", trackingCode)
-      .maybeSingle();
-    if (error || !data) return jsonResponse({ error: "এই ট্র্যাকিং নম্বরে কোনো অর্ডার পাওয়া যায়নি" }, 404, cors);
-    const { data: events, error: eventsError } = await adminClient
-      .from("book_order_fulfillment_events")
-      .select("fulfillment_status,carrier_name,created_at")
-      .eq("order_id", data.order_id)
-      .order("created_at", { ascending: true });
-    if (eventsError) return jsonResponse({ error: "ট্র্যাকিং ইতিহাস লোড করা যায়নি। Timeline migration প্রয়োগ হয়েছে কি না যাচাই করুন।" }, 500, cors);
-    return jsonResponse({ tracking: { ...data, events: events || [] } }, 200, cors);
+      .select("fulfillment_status,carrier_name,shipped_at,delivered_at,updated_at")
+      .eq("order_id", orderCode).maybeSingle();
+    if (fulfillmentError) return jsonResponse({ error: "ডেলিভারি তথ্য লোড করা যায়নি" }, 500, cors);
+
+    let events: any[] = [];
+    if (fulfillment) {
+      const { data: eventRows, error: eventsError } = await adminClient
+        .from("book_order_fulfillment_events")
+        .select("fulfillment_status,carrier_name,created_at")
+        .eq("order_id", orderCode).order("created_at", { ascending: true });
+      if (eventsError) return jsonResponse({ error: "ট্র্যাকিং ইতিহাস লোড করা যায়নি। Timeline migration যাচাই করুন।" }, 500, cors);
+      events = eventRows || [];
+    }
+    return jsonResponse({
+      tracking: {
+        tracking_code: orderCode,
+        fulfillment_status: fulfillment?.fulfillment_status || "not_started",
+        carrier_name: fulfillment?.carrier_name || null,
+        shipped_at: fulfillment?.shipped_at || null,
+        delivered_at: fulfillment?.delivered_at || null,
+        updated_at: fulfillment?.updated_at || null,
+        events
+      }
+    }, 200, cors);
   }
 
   if (body.action === "issue") {
