@@ -728,7 +728,7 @@ Deno.serve(async (req) => {
 
     const digits = query.replace(/\D/g, "");
     let receiver: any = null;
-    const isPhone = /^[+\\d\\s()-]+$/.test(query) && digits.length >= 10 && digits.length <= 14;
+    const isPhone = /^[+\d\s()-]+$/.test(query) && digits.length >= 10 && digits.length <= 14;
     if (isPhone) {
       let national = digits;
       if (national.startsWith("00880")) national = "0" + national.slice(5);
