@@ -3568,6 +3568,7 @@
     <div class="top-stats">
         <span class="top-stat"><i class="fas fa-users"></i> <span id="topMembers">০</span> সদস্য</span>
         <span class="top-stat"><i class="fas fa-school"></i> <span id="topMadrasas">০</span> মাদরাসা</span>
+        <span class="top-stat"><i class="fas fa-map-marker-alt"></i> <span id="topActiveDistricts">০</span> সক্রিয় জেলা</span>
         <span class="top-stat"><i class="fas fa-eye"></i> <span id="topVisitors">০</span> ভিজিটর
             <button class="visitor-refresh-btn" id="refreshVisitorBtn" onclick="refreshVisitorCount()"><i class="fas fa-sync-alt"></i></button>
         </span>
@@ -3915,7 +3916,7 @@
             </div>
             <div class="hero-stats">
                 <div class="stat-card"><div class="stat-number" id="statMembers">০</div><div class="stat-label">সদস্য</div></div>
-                <div class="stat-card"><div class="stat-number">৬৪টি</div><div class="stat-label">জেলা</div></div>
+                <div class="stat-card"><div class="stat-number" id="statDistricts">০</div><div class="stat-label">সক্রিয় জেলা</div></div>
                 <div class="stat-card"><div class="stat-number" id="statMadrasas">০</div><div class="stat-label">মাদরাসা</div></div>
             </div>
         </div>
@@ -4771,25 +4772,46 @@
     }
 
     async function loadStats() {
+        const statIds = ['statMembers','statMadrasas','statDistricts','topMembers','topMadrasas','topActiveDistricts'];
+        const setUnavailable = () => statIds.forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = '—';
+        });
         const sb = await initSupabase();
         if (!sb) {
-            document.getElementById('statMembers').innerHTML = '৫,০০০+';
-            document.getElementById('statMadrasas').innerHTML = '২৫০+';
-            document.getElementById('topMembers').innerHTML = '৫,০০০+';
-            document.getElementById('topMadrasas').innerHTML = '২৫০+';
+            setUnavailable();
             return;
         }
         try {
-            const { count: memberCount, error: memberError } = await sb.from('members').select('*', { count: 'exact', head: true }).eq('status', 'active');
+            const [{ count: memberCount, error: memberError }, { count: madrasaCount, error: madrasaError }, { data: districtRows, error: districtError }] = await Promise.all([
+                sb.from('members').select('*', { count: 'exact', head: true }).eq('status', 'active'),
+                sb.from('madrasas').select('*', { count: 'exact', head: true }),
+                sb.from('members').select('present_district').eq('status', 'active')
+            ]);
             if (memberError) throw memberError;
-            const { count: madrasaCount, error: madrasaError } = await sb.from('madrasas').select('*', { count: 'exact', head: true });
             if (madrasaError) throw madrasaError;
-            const displayCount = (count) => count > 0 ? count.toLocaleString() + '+' : '০';
-            document.getElementById('statMembers').innerHTML = displayCount(memberCount || 0);
-            document.getElementById('statMadrasas').innerHTML = displayCount(madrasaCount || 0);
-            document.getElementById('topMembers').innerHTML = displayCount(memberCount || 0);
-            document.getElementById('topMadrasas').innerHTML = displayCount(madrasaCount || 0);
-        } catch(e) { console.error('Stats load error:', e); }
+            if (districtError) throw districtError;
+
+            const activeDistricts = new Set((districtRows || [])
+                .map(row => normalizeDistrictName(row.present_district))
+                .filter(Boolean));
+            const formatCount = value => new Intl.NumberFormat('bn-BD').format(Number(value) || 0);
+            const values = {
+                statMembers: formatCount(memberCount),
+                statMadrasas: formatCount(madrasaCount),
+                statDistricts: formatCount(activeDistricts.size),
+                topMembers: formatCount(memberCount),
+                topMadrasas: formatCount(madrasaCount),
+                topActiveDistricts: formatCount(activeDistricts.size)
+            };
+            Object.entries(values).forEach(([id, value]) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = value;
+            });
+        } catch (e) {
+            console.error('Stats load error:', e);
+            setUnavailable();
+        }
     }
 
     // ===== Utility =====
