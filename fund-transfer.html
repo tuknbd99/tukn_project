@@ -217,67 +217,132 @@ async function loadCurrentMember() {
 // ============================================================
 // Search Receiver
 // ============================================================
+function normalizeBanglaDigits(value) {
+    const banglaDigits = '০১২৩৪৫৬৭৮৯';
+    return String(value || '').replace(/[০-৯]/g, digit => banglaDigits.indexOf(digit));
+}
+
+function getPhoneSearchVariants(value) {
+    const digits = normalizeBanglaDigits(value).replace(/\\D/g, '');
+    if (!digits) return [];
+    const variants = new Set([digits]);
+    let national = digits;
+    if (national.startsWith('00880')) national = national.slice(2);
+    if (national.startsWith('880')) national = '0' + national.slice(3);
+    if (national.length === 10 && national.startsWith('1')) national = '0' + national;
+    if (national.startsWith('01') && national.length === 11) {
+        variants.add(national);
+        variants.add('88' + national);
+        variants.add('+88' + national);
+        variants.add(national.slice(1));
+        variants.add('880' + national.slice(1));
+        variants.add('+880' + national.slice(1));
+    }
+    return [...variants];
+}
+
+// ============================================================
+// Search Receiver – বাংলা/ইংরেজি অঙ্ক ও মোবাইল ফরম্যাট সমর্থিত
+// ============================================================
 async function searchReceiver() {
-    const searchTerm = document.getElementById('receiverSearch').value.trim();
+    const rawTerm = document.getElementById('receiverSearch').value.trim();
+    const searchTerm = normalizeBanglaDigits(rawTerm);
     if (!searchTerm) { showToast('আইডি বা মোবাইল নম্বর দিন!', 'error'); return; }
-    
+
     const client = initSupabase();
     if (!client) return;
-    
+
+    const resultsDiv = document.getElementById('searchResults');
+    const receiverInfo = document.getElementById('receiverInfo');
+    resultsDiv.innerHTML = '<div class="p-3 text-center text-gray-500"><span class="loading-spinner"></span> সদস্য খোঁজা হচ্ছে...</div>';
+    resultsDiv.classList.remove('hidden');
+    receiverInfo.classList.add('hidden');
+    selectedReceiver = null;
+
     try {
-        const { data, error } = await client
+        const selectFields = 'member_id, full_name, mobile, balance, status';
+        const eligibleStatuses = ['active', 'approved'];
+        const found = new Map();
+
+        // সদস্য আইডি দিয়ে সরাসরি খোঁজা
+        const { data: idMatches, error: idError } = await client
             .from('members')
-            .select('member_id, full_name, mobile, balance')
-            .or(`member_id.eq.${searchTerm},mobile.eq.${searchTerm}`)
-            .eq('status', 'active')
+            .select(selectFields)
+            .eq('member_id', searchTerm)
+            .in('status', eligibleStatuses)
             .limit(5);
-            
-        if (error) throw error;
-        
-        const resultsDiv = document.getElementById('searchResults');
-        const receiverInfo = document.getElementById('receiverInfo');
-        
-        if (!data || data.length === 0) {
-            resultsDiv.innerHTML = '<div class="text-red-500 p-3 border border-red-200 rounded-lg">❌ সদস্য পাওয়া যায়নি!</div>';
-            resultsDiv.classList.remove('hidden');
-            receiverInfo.classList.add('hidden');
+        if (idError) throw idError;
+        (idMatches || []).forEach(member => found.set(member.member_id, member));
+
+        // মোবাইল নম্বরের সম্ভাব্য দেশীয়/আন্তর্জাতিক ফরম্যাট দিয়ে খোঁজা
+        const phoneVariants = getPhoneSearchVariants(searchTerm);
+        if (phoneVariants.length) {
+            const { data: phoneMatches, error: phoneError } = await client
+                .from('members')
+                .select(selectFields)
+                .in('mobile', phoneVariants)
+                .in('status', eligibleStatuses)
+                .limit(10);
+            if (phoneError) throw phoneError;
+            (phoneMatches || []).forEach(member => found.set(member.member_id, member));
+
+            // ডেটাবেজে +880/স্পেস/হাইফেনসহ সংরক্ষিত থাকলেও শেষ ১০ অঙ্ক দিয়ে খোঁজ
+            const digits = searchTerm.replace(/\\D/g, '');
+            let national = digits.startsWith('880') ? '0' + digits.slice(3) : digits;
+            if (national.startsWith('00880')) national = '0' + national.slice(5);
+            if (national.length === 10 && national.startsWith('1')) national = '0' + national;
+            const lastTen = national.length >= 10 ? national.slice(-10) : '';
+            if (lastTen.length === 10) {
+                const { data: partialMatches, error: partialError } = await client
+                    .from('members')
+                    .select(selectFields)
+                    .ilike('mobile', '%' + lastTen + '%')
+                    .in('status', eligibleStatuses)
+                    .limit(10);
+                if (partialError) throw partialError;
+                (partialMatches || []).forEach(member => found.set(member.member_id, member));
+            }
+        }
+
+        const data = [...found.values()].filter(member =>
+            member.member_id !== currentMember?.member_id
+        );
+
+        if (data.length === 0) {
+            const selfMatch = [...found.values()].some(member => member.member_id === currentMember?.member_id);
+            resultsDiv.innerHTML = selfMatch
+                ? '<div class="text-red-500 p-3 border border-red-200 rounded-lg">❌ আপনি নিজেকে টাকা ট্রান্সফার করতে পারেন না!</div>'
+                : '<div class="text-red-500 p-3 border border-red-200 rounded-lg">❌ সদস্য পাওয়া যায়নি! নম্বরটি যাচাই করে আবার চেষ্টা করুন।</div>';
             return;
         }
-        
-        if (data.length === 1 && data[0].member_id === currentMember?.member_id) {
-            resultsDiv.innerHTML = '<div class="text-red-500 p-3 border border-red-200 rounded-lg">❌ আপনি নিজেকে টাকা ট্রান্সফার করতে পারেন না!</div>';
-            resultsDiv.classList.remove('hidden');
-            receiverInfo.classList.add('hidden');
-            return;
-        }
-        
-        let html = `<div class="border rounded-lg overflow-hidden bg-white">`;
+
+        let html = '<div class="border rounded-lg overflow-hidden bg-white">';
         data.forEach(m => {
-            if (m.member_id === currentMember?.member_id) return;
+            const safeId = String(m.member_id || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+            const safeName = String(m.full_name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+            const safeMobile = String(m.mobile || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
             html += `
-                <div class="member-search-result" onclick="selectReceiver('${m.member_id}', '${m.full_name}', '${m.mobile}')">
+                <div class="member-search-result" onclick="selectReceiver('${safeId}', '${safeName}', '${safeMobile}')">
                     <div class="flex justify-between items-center">
                         <div>
-                            <p class="font-semibold">${m.full_name}</p>
-                            <p class="text-sm text-gray-500">🆔 ${m.member_id} | 📱 ${m.mobile}</p>
+                            <p class="font-semibold">${m.full_name || 'নাম পাওয়া যায়নি'}</p>
+                            <p class="text-sm text-gray-500">🆔 ${m.member_id} | 📱 ${m.mobile || '-'}</p>
                         </div>
                         <div class="text-right">
-                            <span class="text-xs text-gray-400">ব্যালেন্স: ${formatAmountWithText(m.balance || 0)}</span>
+                            <span class="text-xs text-gray-400">ব্যালেন্স: ${formatAmountWithText(Number(m.balance) || 0)}</span>
                         </div>
                     </div>
                 </div>
             `;
         });
-        html += `</div>`;
-        
+        html += '</div>';
         resultsDiv.innerHTML = html;
-        resultsDiv.classList.remove('hidden');
         receiverInfo.classList.add('hidden');
-        selectedReceiver = null;
-        
+
     } catch(e) {
         console.error('Search error:', e);
-        showToast('সদস্য খোঁজা ব্যর্থ!', 'error');
+        resultsDiv.innerHTML = '<div class="text-red-500 p-3 border border-red-200 rounded-lg">সদস্য খুঁজতে সমস্যা হয়েছে। আবার চেষ্টা করুন।</div>';
+        showToast('সদস্য খোঁজা ব্যর্থ! ' + (e.message || ''), 'error');
     }
 }
 
