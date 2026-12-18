@@ -924,6 +924,7 @@ Deno.serve(async (req) => {
     }
 
     const allowedMethods = new Set(["bKash", "Nagad", "Rocket", "CellFin", "bank", "cash"]);
+    const generatedBatchSlip = `TUK${String(crypto.getRandomValues(new Uint32Array(1))[0] % 100000000).padStart(8, "0")}`;
     const rows: Record<string, unknown>[] = [];
     for (const item of requested) {
       if (!item || typeof item !== "object") return jsonResponse({ error: "Invalid payment details" }, 400, cors);
@@ -953,7 +954,10 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: "পরবর্তী জমার পরিমাণ কমপক্ষে ৳১০০ হতে হবে" }, 400, cors);
       }
 
-      const slip = `TUK${Date.now().toString().slice(-6)}${crypto.randomUUID().replace(/-/g, "").slice(0, 3).toUpperCase()}`;
+      const requestedSlip = typeof item.voucher_slip_no === "string" ? item.voucher_slip_no.trim() : "";
+      if (requestedSlip && !/^TUK\\d{8}$/.test(requestedSlip)) {
+        return jsonResponse({ error: "স্লিপ নম্বরের ফরম্যাট সঠিক নয়" }, 400, cors);
+      }
       const row: Record<string, unknown> = {
         member_id: memberId,
         member_name: member.full_name,
@@ -967,8 +971,7 @@ Deno.serve(async (req) => {
         transaction_id: item.transaction_id ? String(item.transaction_id).trim() : null,
         status: "pending",
         submitted_at: new Date().toISOString(),
-        voucher_slip_no: typeof item.voucher_slip_no === "string" && item.voucher_slip_no.trim()
-          ? item.voucher_slip_no.trim() : slip,
+        voucher_slip_no: requestedSlip || generatedBatchSlip,
         verification_code: typeof item.verification_code === "string" ? item.verification_code : null,
         receipt_hash: typeof item.receipt_hash === "string" ? item.receipt_hash : null,
         note: typeof item.note === "string" && item.note.trim() ? item.note.trim() : null,
@@ -1004,7 +1007,9 @@ Deno.serve(async (req) => {
       console.error("Member payment insert/guard failed:", error.message);
       const message = error.message?.includes("PENDING_SAVINGS_EXISTS")
         ? "আপনার একটি সঞ্চয় জমার অনুরোধ ইতোমধ্যে অনুমোদনের অপেক্ষায় রয়েছে"
-        : (error.message || "পেমেন্ট জমা দিতে ব্যর্থ হয়েছে");
+        : error.code === "23505"
+          ? "এই স্লিপ নম্বরটি আগে ব্যবহৃত হয়েছে। পেজ রিফ্রেশ করে আবার চেষ্টা করুন"
+          : (error.message || "পেমেন্ট জমা দিতে ব্যর্থ হয়েছে");
       return jsonResponse({ error: message }, 409, cors);
     }
     const safePayments = (data || []).map((row: Record<string, unknown>) => {
