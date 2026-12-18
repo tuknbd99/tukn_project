@@ -1516,179 +1516,80 @@ async function savePaymentToSupabase(months, amount, method, details, slipNo, ve
     if (!sb) throw new Error('Supabase client not initialized');
     if (!currentMember.branch_id) throw new Error('❌ আপনার ব্রাঞ্চ সেট করা নেই!');
 
-    // Member dashboard payments must go through the server-verified Edge Function.
-    // This avoids trusting a browser-supplied UUID and uses the signed member token.
-    if (isMemberDashboardMode) {
-        let savedSession = null;
-        try {
-            const raw = sessionStorage.getItem('tukn_logged_member') ||
-                localStorage.getItem('tukn_logged_member');
-            savedSession = raw ? JSON.parse(raw) : null;
-        } catch (_) {}
-        const memberToken = publicMemberSessionToken || savedSession?.member_session_token;
-        if (!memberToken) {
-            throw new Error('নিরাপদ সদস্য সেশন পাওয়া যায়নি। লগআউট করে পুনরায় লগইন করুন।');
-        }
+    // Every member-facing savings request must use the signed server session.
+    // This keeps the homepage and member dashboard under the same atomic pending guard.
+    let savedSession = null;
+    try {
+        const raw = sessionStorage.getItem('tukn_logged_member') ||
+            localStorage.getItem('tukn_logged_member');
+        savedSession = raw ? JSON.parse(raw) : null;
+    } catch (_) {}
 
-        const paymentItems = memberType === 'current'
-            ? [{
-                month: 'কারেন্ট জমা',
-                year: String(new Date().getFullYear()),
-                amount: Number(amount),
-                voucher_slip_no: slipNo,
-                verification_code: verificationCode,
-                receipt_hash: receiptHash,
-                note: note || null
-            }]
-            : months.map(month => ({
-                month,
-                year: String(selectedYear),
-                amount: Number(currentMember.monthly_savings || 500),
-                voucher_slip_no: slipNo,
-                verification_code: verificationCode,
-                receipt_hash: receiptHash,
-                note: note || null
-            }));
-
-        const payload = paymentItems.map(item => ({
-            ...item,
-            payment_method: method,
-            sender_mobile: details.sender_mobile || null,
-            transaction_id: details.transaction_id || null,
-            bank_name: details.bank_name || null,
-            branch_name: details.branch_name || null,
-            account_number: details.account_number || null,
-            account_name: details.account_name || null,
-            receiver_id: details.receiver_id || null,
-            receiver_name: details.receiver_name || null,
-            receiver_mobile: details.receiver_mobile || null
-        }));
-
-        const { data, error } = await sb.functions.invoke('member-session', {
-            body: { action: 'submit-payments', payments: payload },
-            headers: { 'x-member-session': memberToken }
-        });
-
-        if (error) {
-            let message = error.message || 'পেমেন্ট জমা দিতে ব্যর্থ হয়েছে';
-            try {
-                const response = error.context;
-                if (response && typeof response.json === 'function') {
-                    const body = await response.json();
-                    if (body?.error) message = body.error;
-                }
-            } catch (_) {}
-            throw new Error(message);
-        }
-        if (data?.error) throw new Error(data.error);
-        if (!data?.success) throw new Error('সার্ভার পেমেন্ট জমা নিশ্চিত করেনি');
-        return data;
+    const memberToken = publicMemberSessionToken || savedSession?.member_session_token;
+    if (!memberToken) {
+        throw new Error('নিরাপদ সদস্য সেশন পাওয়া যায়নি। সদস্য যাচাই করে পুনরায় চেষ্টা করুন।');
     }
 
-    const memberBranchName = await getBranchName(currentMember.branch_id);
-    let successCount = 0, errors = [];
+    const normalizedSlipNo = String(slipNo || '').trim();
+    if (!/^TUK\\d{8}$/.test(normalizedSlipNo)) {
+        throw new Error('স্লিপ নম্বর সঠিক নয়। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।');
+    }
 
-    // payments.member_id = text → member_id (TUKN-...) ব্যবহার
-    const memberKey = currentMember.member_id;
-
-    if (memberType === 'current') {
-        const paymentData = {
-            member_id: memberKey,
-            member_name: currentMember.full_name,
-            mobile: currentMember.mobile,
+    const paymentItems = memberType === 'current'
+        ? [{
             month: 'কারেন্ট জমা',
             year: String(new Date().getFullYear()),
-            amount: amount,
-            payment_method: method,
-            status: 'pending',
-            submitted_at: new Date().toISOString(),
-            voucher_slip_no: slipNo,
+            amount: Number(amount),
+            voucher_slip_no: normalizedSlipNo,
             verification_code: verificationCode,
             receipt_hash: receiptHash,
-            member_type: 'current',
-            note: note || null,
-            branch_id: currentMember.branch_id,
-            member_branch_name: memberBranchName
-        };
-        if (isMemberDashboardMode) paymentData.user_uuid = currentMember.user_uuid;
+            note: note || null
+        }]
+        : months.map(month => ({
+            month,
+            year: String(selectedYear),
+            amount: Number(currentMember.monthly_savings || 500),
+            voucher_slip_no: normalizedSlipNo,
+            verification_code: verificationCode,
+            receipt_hash: receiptHash,
+            note: note || null
+        }));
 
-        if (['bKash','Nagad','Rocket','CellFin'].includes(method)) {
-            paymentData.sender_mobile = details.sender_mobile || null;
-            paymentData.transaction_id = details.transaction_id || null;
-        } else if (method === 'bank') {
-            paymentData.bank_name = details.bank_name || null;
-            paymentData.branch_name = details.branch_name || null;
-            paymentData.account_number = details.account_number || null;
-            paymentData.account_name = details.account_name || null;
-        } else if (method === 'cash') {
-            paymentData.receiver_id = details.receiver_id || null;
-            paymentData.receiver_name = details.receiver_name || null;
-            paymentData.receiver_mobile = details.receiver_mobile || null;
-        }
+    const payload = paymentItems.map(item => ({
+        ...item,
+        payment_method: method,
+        sender_mobile: details.sender_mobile || null,
+        transaction_id: details.transaction_id || null,
+        bank_name: details.bank_name || null,
+        branch_name: details.branch_name || null,
+        account_number: details.account_number || null,
+        account_name: details.account_name || null,
+        receiver_id: details.receiver_id || null,
+        receiver_name: details.receiver_name || null,
+        receiver_mobile: details.receiver_mobile || null
+    }));
 
-        // সংশোধন: .select() বাদ
-        const { error } = await sb
-            .from('payments')
-            .insert([paymentData]);
+    const { data, error } = await sb.functions.invoke('member-session', {
+        body: { action: 'submit-payments', payments: payload },
+        headers: { 'x-member-session': memberToken }
+    });
 
-        if (error) throw new Error(error.message);
-        successCount++;
-
-    } else {
-        for (const month of months) {
-            const paymentData = {
-                member_id: memberKey,
-                member_name: currentMember.full_name,
-                mobile: currentMember.mobile,
-                month: month,
-                year: String(selectedYear),
-                amount: currentMember.monthly_savings || 500,
-                payment_method: method,
-                status: 'pending',
-                submitted_at: new Date().toISOString(),
-                voucher_slip_no: slipNo,
-                verification_code: verificationCode,
-                receipt_hash: receiptHash,
-                member_type: 'term',
-                note: note || null,
-                branch_id: currentMember.branch_id,
-                member_branch_name: memberBranchName
-            };
-            if (isMemberDashboardMode) paymentData.user_uuid = currentMember.user_uuid;
-
-            if (['bKash','Nagad','Rocket','CellFin'].includes(method)) {
-                paymentData.sender_mobile = details.sender_mobile || null;
-                paymentData.transaction_id = details.transaction_id || null;
-            } else if (method === 'bank') {
-                paymentData.bank_name = details.bank_name || null;
-                paymentData.branch_name = details.branch_name || null;
-                paymentData.account_number = details.account_number || null;
-                paymentData.account_name = details.account_name || null;
-            } else if (method === 'cash') {
-                paymentData.receiver_id = details.receiver_id || null;
-                paymentData.receiver_name = details.receiver_name || null;
-                paymentData.receiver_mobile = details.receiver_mobile || null;
+    if (error) {
+        let message = error.message || 'পেমেন্ট জমা দিতে ব্যর্থ হয়েছে';
+        try {
+            const response = error.context;
+            if (response && typeof response.json === 'function') {
+                const body = await response.json();
+                if (body?.error) message = body.error;
             }
-
-            // সংশোধন: .select() বাদ
-            const { error } = await sb
-                .from('payments')
-                .insert([paymentData]);
-
-            if (error) errors.push(`${month}: ${error.message}`);
-            else successCount++;
-        }
+        } catch (_) {}
+        throw new Error(message);
     }
-
-    if (errors.length > 0) {
-        throw new Error(`${successCount} সফল, ${errors.length} ব্যর্থ: ${errors[0]}`);
+    if (data?.error) throw new Error(data.error);
+    if (!data?.success || !Array.isArray(data.payments) || data.payments.length !== payload.length) {
+        throw new Error('সার্ভার সব পেমেন্ট জমা নিশ্চিত করেনি');
     }
-
-    if (successCount === 0) {
-        throw new Error('কোনো পেমেন্ট জমা হয়নি!');
-    }
-
-    return successCount;
+    return data;
 }
 
 
