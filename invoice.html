@@ -624,6 +624,14 @@
         .finance-status.unpaid { background:#fee2e2; color:#991b1b; }
         .finance-meta { display:flex; flex-wrap:wrap; gap:8px 18px; padding:0 12px 12px; font-size:11px; color:#4b5563; }
         .finance-meta strong { color:#111827; }
+        .smart-finance, .smart-finance * { line-height:1 !important; }
+        .smart-finance-head { line-height:1 !important; padding:7px 11px; }
+        .finance-table th,.finance-table td { line-height:1 !important; padding-top:5px; padding-bottom:5px; }
+        .finance-meta { line-height:1 !important; gap:5px 12px; padding:5px 10px 8px; }
+        .finance-meta span,.finance-meta strong { line-height:1 !important; }
+        .finance-meta .finance-status { padding:2px 7px; }
+        .invoice-body, .invoice-body p, .invoice-body .info-line, .invoice-body .sticker-row { line-height:1 !important; }
+
         .invoice-bottom-grid { display:grid; grid-template-columns:1fr 190px; gap:14px; align-items:end; margin-top:16px; }
         .signature-area { display:grid; grid-template-columns:1fr 1fr; gap:24px; padding:14px 8px 4px; }
         .signature-line { border-top:1px solid #9ca3af; padding-top:5px; text-align:center; font-size:10px; color:#4b5563; margin-top:28px; }
@@ -1492,47 +1500,90 @@ async function renderSticker(order) {
 
 function printSticker(size) {
     const configs = {
-        a4: { page: 'A4 portrait', width: '190mm', minHeight: '277mm' },
-        '4x6': { page: '4in 6in', width: '96mm', minHeight: '146mm' },
-        '10x15': { page: '100mm 150mm', width: '90mm', minHeight: '140mm' }
+        a4: { page: 'A4 portrait', width: '190mm', maxHeight: '277mm', padding: '7mm', font: '10pt' },
+        '4x6': { page: '4in 6in', width: '96mm', maxHeight: '146mm', padding: '3mm', font: '8.5pt' },
+        '10x15': { page: '100mm 150mm', width: '96mm', maxHeight: '146mm', padding: '3mm', font: '8.5pt' }
     };
     const config = configs[size];
     if (!config) return;
-    document.getElementById('stickerPrintStyle')?.remove();
-    const style = document.createElement('style');
-    style.id = 'stickerPrintStyle';
-    style.textContent = `
-      @page { size: ${config.page}; margin: 2mm; }
-      @media print {
-        body.sticker-print-mode { background:#fff !important; margin:0 !important; padding:0 !important; }
-        body.sticker-print-mode > .container { display:block !important; visibility:visible !important; width:100% !important; max-width:none !important; margin:0 !important; padding:0 !important; }
-        body.sticker-print-mode .container > * { display:none !important; }
-        body.sticker-print-mode .container > #invoiceContainer { display:block !important; visibility:visible !important; margin:0 !important; padding:0 !important; width:100% !important; max-width:none !important; box-shadow:none !important; border:0 !important; }
-        body.sticker-print-mode #invoiceContainer > * { display:none !important; }
-        body.sticker-print-mode #invoiceContainer > .invoice-body { display:block !important; visibility:visible !important; margin:0 !important; padding:0 !important; }
-        body.sticker-print-mode #invoiceBody > #invoiceDataSections { display:block !important; visibility:visible !important; position:static !important; margin:0 !important; padding:0 !important; }
-        body.sticker-print-mode #invoiceDataSections * { visibility:hidden !important; }
-        body.sticker-print-mode #invoiceDataSections .sticker-section,
-        body.sticker-print-mode #invoiceDataSections .sticker-section * { visibility:visible !important; }
-        body.sticker-print-mode #invoiceDataSections .sticker-section { display:block !important; position:static !important; width:100% !important; margin:0 !important; padding:0 !important; border:0 !important; page-break-before:auto !important; break-before:auto !important; }
-        body.sticker-print-mode .sticker-section > div:first-child { display:none !important; }
-        body.sticker-print-mode .sticker-slip { width:100% !important; max-width:${config.width} !important; min-height:${config.minHeight} !important; margin:0 auto !important; padding:5mm !important; border-radius:2mm !important; box-sizing:border-box !important; }
-        body.sticker-print-mode .sticker-slip, body.sticker-print-mode .sticker-slip * { -webkit-print-color-adjust:exact !important; print-color-adjust:exact !important; }
-        body.sticker-print-mode .sticker-book-list li { font-size:10pt !important; line-height:1.25 !important; }
-        body.sticker-print-mode .sticker-slip .sticker-row, body.sticker-print-mode .sticker-slip .receiver-info { font-size:10pt !important; line-height:1.2 !important; }
-        body.sticker-print-mode .sticker-book-list-title { font-size:11pt !important; }
-        body.sticker-print-mode .sticker-qr { width:27mm !important; height:27mm !important; flex-basis:27mm !important; }
-        body.sticker-print-mode .sticker-qr img, body.sticker-print-mode .sticker-qr canvas { width:25mm !important; height:25mm !important; max-width:25mm !important; max-height:25mm !important; }
-      }`;
-    document.head.appendChild(style);
-    document.body.classList.add('sticker-print-mode');
-    const cleanup = () => {
-        document.body.classList.remove('sticker-print-mode');
-        style.remove();
-        window.removeEventListener('afterprint', cleanup);
+
+    // Open a dedicated print document: this prevents the invoice's own print rules
+    // and the sticker's old page-break rules from creating blank/extra pages.
+    const printWindow = window.open('', '_blank', 'width=900,height=700');
+    if (!printWindow) {
+        showToast('প্রিন্ট উইন্ডো খোলা যায়নি। ব্রাউজারের Pop-up অনুমতি দিন।', 'error');
+        return;
+    }
+
+    const source = document.getElementById('stickerSlip');
+    if (!source) {
+        printWindow.close();
+        showToast('স্টিকার পাওয়া যায়নি। পেজটি রিফ্রেশ করে আবার চেষ্টা করুন।', 'error');
+        return;
+    }
+
+    const clone = source.cloneNode(true);
+    clone.removeAttribute('id');
+    clone.style.cssText = 'width:100%;max-width:none;min-height:0;height:auto;margin:0;padding:' + config.padding + ';box-sizing:border-box;border-radius:2mm;overflow:visible;';
+
+    // QRCode.js commonly draws a canvas; copy its bitmap into an image for the print window.
+    const originalCanvases = source.querySelectorAll('canvas');
+    const clonedCanvases = clone.querySelectorAll('canvas');
+    originalCanvases.forEach((canvas, index) => {
+        const target = clonedCanvases[index];
+        if (!target) return;
+        try {
+            const img = printWindow.document.createElement('img');
+            img.src = canvas.toDataURL('image/png');
+            img.alt = 'অর্ডার ট্র্যাকিং QR';
+            img.style.cssText = 'width:25mm;height:25mm;display:block;';
+            target.replaceWith(img);
+        } catch (e) {
+            console.warn('QR image copy failed:', e);
+        }
+    });
+
+    const html = `<!doctype html><html lang="bn"><head><meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      <title>TUKNBD Sticker</title>
+      <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+      <style>
+        @page { size: ${config.page}; margin:2mm; }
+        * { box-sizing:border-box; }
+        html,body { margin:0!important;padding:0!important;width:100%;background:#fff;font-family:'Noto Sans Bengali',sans-serif;line-height:1.05!important;color:#172b24; }
+        body { -webkit-print-color-adjust:exact!important;print-color-adjust:exact!important; }
+        .sticker-slip { width:${config.width};max-width:100%;max-height:${config.maxHeight};margin:0 auto;padding:${config.padding};font-size:${config.font};line-height:1.05!important;overflow:hidden;break-inside:avoid;page-break-inside:avoid;border:1.5px solid #d97706;border-radius:2mm;background:#fefce8; }
+        .sticker-slip * { line-height:1.08!important; }
+        .sender-info { padding:2.5mm!important;margin:0 0 2mm!important;border-radius:1.5mm!important;background:#064e3b!important;color:#fff!important;text-align:center;font-size:${config.font}!important; }
+        .sender-info strong { color:#fcd34d!important; }
+        .sticker-contact { font-size:7.5pt!important; }
+        .receiver-info { padding:2.5mm!important;margin:1.5mm 0!important;border:1px solid #059669!important;border-radius:1.5mm!important;background:#ecfdf5!important;font-size:${config.font}!important;overflow-wrap:anywhere; }
+        .sticker-row { display:flex!important;justify-content:space-between;gap:3mm;padding:1.5mm 0!important;border-bottom:1px dashed #d1d5db;font-size:${config.font}!important; }
+        .sticker-row .label { font-weight:700;white-space:nowrap; }
+        .sticker-row .value { text-align:right;overflow-wrap:anywhere; }
+        .sticker-book-list { margin:2mm 0!important;padding:2mm!important;border:1px solid #d97706!important;border-radius:1.5mm!important;background:#fff!important; }
+        .sticker-book-list-title { font-size:${config.font}!important;font-weight:700;margin-bottom:1mm; }
+        .sticker-book-list ol { margin:0!important;padding-left:6mm!important; }
+        .sticker-book-list li { font-size:${config.font}!important;line-height:1.08!important;padding:0.7mm 0!important;border-bottom:1px dotted #d1d5db;overflow-wrap:anywhere; }
+        .sticker-warning { margin:1.5mm 0!important;padding:1.5mm 2mm!important;border:1px solid #f59e0b!important;border-left:3px solid #d97706!important;border-radius:1mm!important;background:#fffbeb!important;color:#92400e!important;font-size:7.5pt!important; }
+        .sticker-verify { display:flex!important;align-items:center!important;justify-content:center!important;gap:3mm;margin:2mm auto!important; }
+        .sticker-qr { width:25mm!important;height:25mm!important;flex:none!important; }
+        .sticker-qr img,.sticker-qr canvas { width:25mm!important;height:25mm!important;max-width:25mm!important;max-height:25mm!important; }
+        .sticker-verify-label { font-weight:700;font-size:${config.font}!important;text-align:center; }
+        .sticker-footer { margin-top:1.5mm!important;padding-top:1.5mm!important;border-top:1px solid #d1d5db;text-align:center;font-size:7.5pt!important; }
+        @media print { html,body { width:100%; } .sticker-slip { margin:0 auto; } }
+      </style></head><body>${clone.outerHTML}</body></html>`;
+
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.onload = () => {
+        setTimeout(() => {
+            printWindow.focus();
+            printWindow.print();
+            printWindow.onafterprint = () => printWindow.close();
+        }, 450);
     };
-    window.addEventListener('afterprint', cleanup);
-    window.print();
 }
 
 function getBooksArray(order) {
