@@ -11,10 +11,12 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
     
     <style>
 
@@ -3520,6 +3522,19 @@
         .district-directory-detail { margin-top:14px; padding:12px 15px; border-radius:11px; background:#ecfdf5; color:#065f46; font-size:14px; }
         @media(max-width:900px) { .district-directory-grid { grid-template-columns:repeat(6,minmax(0,1fr)); } }
         @media(max-width:600px) { .district-directory-section { padding:15px 12px; margin:14px 0; } .district-directory-heading h2 { font-size:19px; } .district-directory-grid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; } .district-directory-card { min-height:60px; } .district-directory-card span:first-child { font-size:11px; } .district-directory-summary span { min-width:76px; padding:7px 9px; } }
+
+        .district-live-map-wrap { margin:14px 0 18px; padding:14px; background:#fff; border:1px solid #d1fae5; border-radius:14px; }
+        .district-map-title { display:flex; align-items:center; gap:8px; margin-bottom:10px; color:#065f46; font-weight:800; font-size:15px; }
+        .district-map-title small { margin-left:auto; color:#64748b; font-weight:400; font-size:11px; }
+        #districtLiveMap { width:100%; height:460px; border-radius:10px; background:#f8fafc; overflow:hidden; z-index:1; }
+        .district-map-loading { display:grid; place-items:center; height:100%; min-height:220px; color:#64748b; }
+        .district-map-legend { display:flex; justify-content:center; flex-wrap:wrap; gap:12px; padding-top:12px; color:#475569; font-size:11px; }
+        .district-map-legend span { display:flex; align-items:center; gap:5px; }
+        .district-map-legend i { width:12px; height:12px; display:inline-block; border:1px solid #94a3b8; border-radius:3px; }
+        .district-live-tooltip { font-family:'Noto Sans Bengali',sans-serif; font-weight:700; }
+        .leaflet-popup-content-wrapper,.leaflet-popup-tip { border-radius:10px; }
+        .leaflet-container { font-family:'Noto Sans Bengali',sans-serif; }
+        @media(max-width:600px) { #districtLiveMap { height:350px; } .district-live-map-wrap { padding:9px; } .district-map-title { font-size:13px; } .district-map-legend { gap:8px; font-size:10px; } }
 </style>
 </head>
 <body>
@@ -3804,6 +3819,16 @@
             <i class="fas fa-search"></i>
             <input id="districtDirectorySearch" type="search" placeholder="জেলার নাম লিখে খুঁজুন..." oninput="filterDistrictDirectory(this.value)" autocomplete="off">
         </label>
+        <div class="district-live-map-wrap">
+            <div class="district-map-title"><i class="fas fa-map"></i> বাংলাদেশের ইন্টার‌্যাকটিভ জেলা মানচিত্র <small>জেলায় ক্লিক করুন</small></div>
+            <div id="districtLiveMap" role="application" aria-label="বাংলাদেশের ৬৪ জেলার ইন্টার‌্যাকটিভ মানচিত্র"><div class="district-map-loading">মানচিত্র লোড হচ্ছে...</div></div>
+            <div class="district-map-legend">
+                <span><i style="background:#e5e7eb"></i> সদস্য নেই</span>
+                <span><i style="background:#bbf7d0"></i> ১–৫ জন</span>
+                <span><i style="background:#6ee7b7"></i> ৬–২০ জন</span>
+                <span><i style="background:#059669"></i> ২১+ জন</span>
+            </div>
+        </div>
         <div id="districtDirectoryGrid" class="district-directory-grid">
             <div class="district-directory-loading">জেলাভিত্তিক তথ্য লোড হচ্ছে...</div>
         </div>
@@ -4610,8 +4635,47 @@
         'বরগুনা','ঝালকাঠি','ময়মনসিংহ','জামালপুর','নেত্রকোণা','শেরপুর'
     ];
     let districtDirectoryCounts = {};
+    let districtMap = null;
+    let districtMapLayer = null;
+    let selectedDistrictName = '';
+    const DISTRICT_EN_BN = {
+        'Dhaka':'ঢাকা','Gazipur':'গাজীপুর','Narayanganj':'নারায়ণগঞ্জ','Narsingdi':'নরসিংদী',
+        'Munshiganj':'মুন্সীগঞ্জ','Manikganj':'মানিকগঞ্জ','Tangail':'টাঙ্গাইল','Kishoreganj':'কিশোরগঞ্জ',
+        'Faridpur':'ফরিদপুর','Gopalganj':'গোপালগঞ্জ','Madaripur':'মাদারীপুর','Shariatpur':'শরীয়তপুর',
+        'Rajbari':'রাজবাড়ী','Chittagong':'চট্টগ্রাম','Cox\'s Bazar':'কক্সবাজার','Comilla':'কুমিল্লা',
+        'Brahamanbaria':'ব্রাহ্মণবাড়িয়া','Brahmanbaria':'ব্রাহ্মণবাড়িয়া','Chandpur':'চাঁদপুর','Feni':'ফেনী',
+        'Noakhali':'নোয়াখালী','Lakshmipur':'লক্ষ্মীপুর','Rangamati':'রাঙামাটি','Khagrachhari':'খাগড়াছড়ি',
+        'Khagrachari':'খাগড়াছড়ি','Bandarban':'বান্দরবান','Khulna':'খুলনা','Bagerhat':'বাগেরহাট',
+        'Satkhira':'সাতক্ষীরা','Jessore':'যশোর','Jashore':'যশোর','Narail':'নড়াইল','Magura':'মাগুরা',
+        'Jhenaidah':'ঝিনাইদহ','Kushtia':'কুষ্টিয়া','Chuadanga':'চুয়াডাঙ্গা','Meherpur':'মেহেরপুর',
+        'Rajshahi':'রাজশাহী','Natore':'নাটোর','Naogaon':'নওগাঁ','Chapainawabganj':'চাঁপাইনবাবগঞ্জ',
+        'Pabna':'পাবনা','Sirajganj':'সিরাজগঞ্জ','Bogra':'বগুড়া','Bogura':'বগুড়া','Joypurhat':'জয়পুরহাট',
+        'Rangpur':'রংপুর','Dinajpur':'দিনাজপুর','Kurigram':'কুড়িগ্রাম','Gaibandha':'গাইবান্ধা',
+        'Lalmonirhat':'লালমনিরহাট','Nilphamari':'নীলফামারী','Panchagarh':'পঞ্চগড়','Thakurgaon':'ঠাকুরগাঁও',
+        'Sylhet':'সিলেট','Moulvibazar':'মৌলভীবাজার','Maulvibazar':'মৌলভীবাজার','Habiganj':'হবিগঞ্জ',
+        'Sunamganj':'সুনামগঞ্জ','Barisal':'বরিশাল','Barishal':'বরিশাল','Bhola':'ভোলা',
+        'Patuakhali':'পটুয়াখালী','Pirojpur':'পিরোজপুর','Barguna':'বরগুনা','Jhalokati':'ঝালকাঠি',
+        'Jhalakathi':'ঝালকাঠি','Mymensingh':'ময়মনসিংহ','Jamalpur':'জামালপুর','Netrokona':'নেত্রকোণা',
+        'Netrakona':'নেত্রকোণা','Sherpur':'শেরপুর'
+    };
     function normalizeDistrictName(value) {
-        return String(value || '').trim().replace(/\\s+/g,'').replace(/জেলা$/,'');
+        return String(value || '').trim().replace(/\s+/g,'').replace(/জেলা$/,'');
+    }
+    function districtEnglishToBangla(value) {
+        return DISTRICT_EN_BN[value] || value;
+    }
+    function districtFeatureStyle(feature) {
+        const bn = districtEnglishToBangla(feature.properties.ADM2_EN);
+        const count = districtDirectoryCounts[normalizeDistrictName(bn)] || 0;
+        let fill = '#e5e7eb';
+        if (count >= 21) fill = '#059669';
+        else if (count >= 6) fill = '#6ee7b7';
+        else if (count >= 1) fill = '#bbf7d0';
+        const selected = normalizeDistrictName(selectedDistrictName) === normalizeDistrictName(bn);
+        return { color: selected ? '#f59e0b' : '#ffffff', weight: selected ? 3 : 1.4, opacity: 1, fillColor: fill, fillOpacity: 0.9 };
+    }
+    function refreshDistrictMapStyles() {
+        if (districtMapLayer) districtMapLayer.setStyle(districtFeatureStyle);
     }
     function filterDistrictDirectory(query) {
         const grid = document.getElementById('districtDirectoryGrid');
@@ -4622,11 +4686,43 @@
         });
     }
     function selectDirectoryDistrict(name, button) {
+        selectedDistrictName = name;
         document.querySelectorAll('.district-directory-card').forEach(card => card.classList.remove('active'));
-        if (button) button.classList.add('active');
+        const target = button || [...document.querySelectorAll('.district-directory-card')].find(card => normalizeDistrictName(card.dataset.district) === normalizeDistrictName(name));
+        if (target) target.classList.add('active');
         const count = districtDirectoryCounts[normalizeDistrictName(name)] || 0;
         const detail = document.getElementById('districtDirectoryDetail');
         if (detail) detail.textContent = name + ' জেলায় বর্তমানে ' + count.toLocaleString('bn-BD') + ' জন সক্রিয় সদস্য রয়েছেন।';
+        refreshDistrictMapStyles();
+    }
+    async function loadDistrictMap() {
+        const mapElement = document.getElementById('districtLiveMap');
+        if (!mapElement || districtMap || typeof L === 'undefined') return;
+        try {
+            districtMap = L.map(mapElement, { zoomControl:true, scrollWheelZoom:false, doubleClickZoom:true, attributionControl:true, minZoom:5, maxZoom:10 });
+            const response = await fetch('data/bangladesh-districts.geojson');
+            if (!response.ok) throw new Error('District GeoJSON HTTP ' + response.status);
+            const geojson = await response.json();
+            districtMapLayer = L.geoJSON(geojson, {
+                style: districtFeatureStyle,
+                onEachFeature: (feature, layer) => {
+                    const bn = districtEnglishToBangla(feature.properties.ADM2_EN);
+                    const division = feature.properties.ADM1_EN || '';
+                    const count = districtDirectoryCounts[normalizeDistrictName(bn)] || 0;
+                    layer.bindTooltip(bn, { sticky:true, className:'district-live-tooltip' });
+                    layer.bindPopup('<strong>' + bn + '</strong><br>সক্রিয় সদস্য: ' + count.toLocaleString('bn-BD') + '<br><small>' + division + ' বিভাগ</small>');
+                    layer.on('click', () => {
+                        const card = [...document.querySelectorAll('.district-directory-card')].find(el => normalizeDistrictName(el.dataset.district) === normalizeDistrictName(bn));
+                        selectDirectoryDistrict(bn, card);
+                    });
+                }
+            }).addTo(districtMap);
+            districtMap.fitBounds(districtMapLayer.getBounds(), { padding:[12,12] });
+            setTimeout(() => districtMap && districtMap.invalidateSize(), 250);
+        } catch(error) {
+            console.error('Interactive district map error:', error);
+            mapElement.innerHTML = '<div class="district-map-loading">মানচিত্র লোড করা যায়নি। নিচের জেলা তালিকা ব্যবহার করতে পারবেন।</div>';
+        }
     }
     async function loadDistrictDirectory() {
         const grid = document.getElementById('districtDirectoryGrid');
@@ -4659,7 +4755,8 @@
                 grid.appendChild(button);
             });
             const detail = document.getElementById('districtDirectoryDetail');
-            if (detail) detail.textContent = '৬৪ জেলার মধ্যে ' + activeDistricts.toLocaleString('bn-BD') + ' জেলায় বর্তমানে সদস্য নিবন্ধিত। যেকোনো জেলা নির্বাচন করে বিস্তারিত দেখুন।';
+            if (detail) detail.textContent = '৬৪ জেলার মধ্যে ' + activeDistricts.toLocaleString('bn-BD') + ' জেলায় বর্তমানে সদস্য নিবন্ধিত। মানচিত্র বা তালিকা থেকে জেলা নির্বাচন করুন।';
+            refreshDistrictMapStyles();
         } catch(error) {
             console.error('District directory load error:', error);
             grid.innerHTML = '<div class="district-directory-loading">জেলাভিত্তিক তথ্য আপাতত পাওয়া যাচ্ছে না।</div>';
@@ -5752,6 +5849,7 @@
         setInterval(loadTickerNotices, 60000); // Admin থেকে পরিবর্তিত নোটিশ সর্বোচ্চ ১ মিনিটে আপডেট
         await loadEvents();
         await loadDistrictDirectory();
+        await loadDistrictMap();
         await loadDistrictRollingStats();
         await loadDashboardCharts();
         await checkSessionAndLoadLoans();
