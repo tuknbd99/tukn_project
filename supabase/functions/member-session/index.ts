@@ -170,7 +170,8 @@ Deno.serve(async (req) => {
       .replace(/[\s()+-]/g, "")
       .replace(/^\+?880(?=1[3-9]\d{8}$)/, "0");
     const method = body.verification_method === "last4" ? "last4" : "password";
-    const value = typeof body.verification_value === "string" ? body.verification_value.trim() : "";
+    const rawValue = typeof body.verification_value === "string" ? body.verification_value : "";
+    const value = method === "last4" ? rawValue.trim() : rawValue;
     if (!/^01[3-9]\d{8}$/.test(mobile) || !value ||
         (method === "last4" && !/^\d{4}$/.test(value)) ||
         (method === "password" && value.length > 128)) {
@@ -1006,7 +1007,12 @@ Deno.serve(async (req) => {
         : (error.message || "পেমেন্ট জমা দিতে ব্যর্থ হয়েছে");
       return jsonResponse({ error: message }, 409, cors);
     }
-    return jsonResponse({ success: true, payments: data || [] }, 201, cors);
+    const safePayments = (data || []).map((row: Record<string, unknown>) => {
+      const safe: Record<string, unknown> = {};
+      for (const column of PAYMENT_COLUMNS.split(",")) safe[column] = row[column];
+      return safe;
+    });
+    return jsonResponse({ success: true, payments: safePayments }, 201, cors);
   }
 
 
