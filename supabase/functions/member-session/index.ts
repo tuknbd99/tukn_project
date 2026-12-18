@@ -955,7 +955,7 @@ Deno.serve(async (req) => {
       }
 
       const requestedSlip = typeof item.voucher_slip_no === "string" ? item.voucher_slip_no.trim() : "";
-      if (requestedSlip && !/^TUK\\d{8}$/.test(requestedSlip)) {
+      if (requestedSlip && !/^TUK\d{8}$/.test(requestedSlip)) {
         return jsonResponse({ error: "স্লিপ নম্বরের ফরম্যাট সঠিক নয়" }, 400, cors);
       }
       const row: Record<string, unknown> = {
