@@ -717,6 +717,81 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Member is not active" }, 403, cors);
   }
 
+  if (body.action === "transfer-recipient-lookup") {
+    const rawQuery = typeof body.query === "string" ? body.query.trim() : "";
+    const query = rawQuery
+      .replace(/[০-৯]/g, (d) => String("০১২৩৪৫৬৭৮৯".indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+    if (!query || query.length > 100) {
+      return jsonResponse({ error: "গ্রহীতার আইডি বা মোবাইল নম্বর সঠিকভাবে দিন" }, 400, cors);
+    }
+
+    const digits = query.replace(/\\D/g, "");
+    let receiver: any = null;
+    const isPhone = digits.length >= 10 && digits.length <= 14;
+    if (isPhone) {
+      let national = digits;
+      if (national.startsWith("00880")) national = "0" + national.slice(5);
+      else if (national.startsWith("880")) national = "0" + national.slice(3);
+      else if (national.length === 10 && national.startsWith("1")) national = "0" + national;
+      if (!/^01[3-9]\\d{8}$/.test(national)) {
+        return jsonResponse({ error: "বাংলাদেশের সঠিক মোবাইল নম্বর দিন" }, 400, cors);
+      }
+      const lastTen = national.slice(-10);
+      const variants = [...new Set([
+        national, national.slice(1), "88" + national, "880" + national.slice(1),
+        "+88" + national, "+880" + national.slice(1)
+      ])];
+      for (const candidate of variants) {
+        const { data, error } = await adminClient
+          .from("members")
+          .select("member_id,full_name,mobile,member_term,monthly_savings,status,refer_code,join_date,approved_at")
+          .eq("mobile", candidate)
+          .in("status", ["active", "approved"])
+          .limit(1)
+          .maybeSingle();
+        if (error) {
+          console.error("Transfer recipient phone lookup failed:", error.message);
+          return jsonResponse({ error: "গ্রহীতা খুঁজতে ডেটাবেজে সমস্যা হয়েছে" }, 500, cors);
+        }
+        if (data) { receiver = data; break; }
+      }
+      if (!receiver) {
+        const { data, error } = await adminClient
+          .from("members")
+          .select("member_id,full_name,mobile,member_term,monthly_savings,status,refer_code,join_date,approved_at")
+          .ilike("mobile", "%" + lastTen)
+          .in("status", ["active", "approved"])
+          .limit(10);
+        if (error) {
+          console.error("Transfer recipient fallback lookup failed:", error.message);
+          return jsonResponse({ error: "গ্রহীতা খুঁজতে ডেটাবেজে সমস্যা হয়েছে" }, 500, cors);
+        }
+        receiver = (data || []).find((row: any) =>
+          String(row.mobile || "").replace(/\\D/g, "").endsWith(lastTen)
+        ) || null;
+      }
+    } else {
+      const { data, error } = await adminClient
+        .from("members")
+        .select("member_id,full_name,mobile,member_term,monthly_savings,status,refer_code,join_date,approved_at")
+        .eq("member_id", query)
+        .in("status", ["active", "approved"])
+        .maybeSingle();
+      if (error) {
+        console.error("Transfer recipient ID lookup failed:", error.message);
+        return jsonResponse({ error: "গ্রহীতা খুঁজতে ডেটাবেজে সমস্যা হয়েছে" }, 500, cors);
+      }
+      receiver = data;
+    }
+
+    if (!receiver) return jsonResponse({ error: "এই সদস্য পাওয়া যায়নি" }, 404, cors);
+    if (receiver.member_id === memberId) {
+      return jsonResponse({ error: "আপনি নিজেকে ট্রান্সফার করতে পারবেন না" }, 400, cors);
+    }
+    return jsonResponse({ receiver }, 200, cors);
+  }
+
   if (body.action === "update-profile") {
     const requested = body.fields;
     if (!requested || typeof requested !== "object" || Array.isArray(requested)) {
