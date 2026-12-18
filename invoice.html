@@ -1468,32 +1468,43 @@ async function renderSticker(order) {
     const stickerQr = document.getElementById('stickerQr');
     if (stickerQr) stickerQr.innerHTML = '';
     let trackingCode = '';
+    let trackingError = '';
     try {
-        const { data: sessionData } = await supabaseClient.auth.getSession();
-        if (sessionData?.session?.access_token) {
-            const { data: fulfillmentData, error: fulfillmentError } = await supabaseClient.functions.invoke('member-session', {
-                body: { action: 'admin-book-fulfillment-get', order_id: order.order_id }
-            });
-            if (fulfillmentError) throw fulfillmentError;
-            trackingCode = fulfillmentData?.fulfillment?.tracking_code || '';
-        }
+        // functions.invoke নিজেই বর্তমান Supabase session token পাঠায়।
+        // getSession দিয়ে আলাদা করে gate না করে সরাসরি request করলে
+        // session/permission সমস্যার প্রকৃত error ধরা যায়।
+        const { data: fulfillmentData, error: fulfillmentError } = await supabaseClient.functions.invoke('member-session', {
+            body: { action: 'admin-book-fulfillment-get', order_id: order.order_id }
+        });
+        if (fulfillmentError) throw fulfillmentError;
+        if (fulfillmentData?.error) throw new Error(fulfillmentData.error);
+        trackingCode = fulfillmentData?.fulfillment?.tracking_code || '';
+        if (!trackingCode) trackingError = 'ট্র্যাকিং নম্বর তৈরি হয়নি';
     } catch (e) {
         console.warn('Tracking code could not be loaded for sticker:', e);
+        trackingError = e?.message || 'এডমিন সেশন/অনুমতি যাচাই করুন';
     }
-    if (trackingEl) trackingEl.textContent = trackingCode || 'এডমিন প্যানেল থেকে তৈরি করুন';
-    if (stickerQr && trackingCode && typeof QRCode !== 'undefined') {
-        const trackingUrl = new URL('tracking.html', window.location.href);
-        trackingUrl.search = '?t=' + encodeURIComponent(trackingCode);
-        trackingUrl.hash = '';
-        new QRCode(stickerQr, {
-            text: trackingUrl.toString(), width: 88, height: 88,
-            colorDark: '#064e3b', colorLight: '#ffffff',
-            correctLevel: QRCode.CorrectLevel.M
-        });
-    } else if (stickerQr) {
-        stickerQr.textContent = trackingCode ? 'QR unavailable' : 'ট্র্যাকিং নম্বর প্রয়োজন';
+    if (trackingEl) {
+        trackingEl.textContent = trackingCode || ('সমস্যা: ' + trackingError);
+        trackingEl.style.color = trackingCode ? '' : '#b91c1c';
+    }
+    if (stickerQr) {
+        stickerQr.innerHTML = '';
+        stickerQr.style.color = '#b91c1c';
         stickerQr.style.fontSize = '7px';
         stickerQr.style.textAlign = 'center';
+        if (trackingCode && typeof QRCode !== 'undefined') {
+            const trackingUrl = new URL('tracking.html', window.location.href);
+            trackingUrl.search = '?t=' + encodeURIComponent(trackingCode);
+            trackingUrl.hash = '';
+            new QRCode(stickerQr, {
+                text: trackingUrl.toString(), width: 88, height: 88,
+                colorDark: '#064e3b', colorLight: '#ffffff',
+                correctLevel: QRCode.CorrectLevel.M
+            });
+        } else {
+            stickerQr.textContent = trackingCode ? 'QR লাইব্রেরি লোড হয়নি' : (trackingError || 'ট্র্যাকিং নম্বর পাওয়া যায়নি');
+        }
     }
     convertInvoiceDigitsToEnglish();
 }
