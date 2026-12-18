@@ -133,7 +133,13 @@ Deno.serve(async (req) => {
       .eq("tracking_code", trackingCode)
       .maybeSingle();
     if (error || !data) return jsonResponse({ error: "এই ট্র্যাকিং নম্বরে কোনো অর্ডার পাওয়া যায়নি" }, 404, cors);
-    return jsonResponse({ tracking: data }, 200, cors);
+    const { data: events, error: eventsError } = await adminClient
+      .from("book_order_fulfillment_events")
+      .select("fulfillment_status,carrier_name,created_at")
+      .eq("order_id", data.order_id)
+      .order("created_at", { ascending: true });
+    if (eventsError) return jsonResponse({ error: "ট্র্যাকিং ইতিহাস লোড করা যায়নি। Timeline migration প্রয়োগ হয়েছে কি না যাচাই করুন।" }, 500, cors);
+    return jsonResponse({ tracking: { ...data, events: events || [] } }, 200, cors);
   }
 
   if (body.action === "issue") {
@@ -258,6 +264,10 @@ Deno.serve(async (req) => {
           packingItems.some((item: any) => !item.checked)) {
         return jsonResponse({ error: "সব কিতাব প্যাকিং চেকলিস্টে নিশ্চিত না করে পরবর্তী ধাপে যাওয়া যাবে না" }, 400, cors);
       }
+      const { data: previousFulfillment, error: previousError } = await adminClient
+        .from("book_order_fulfillment").select("fulfillment_status,carrier_name")
+        .eq("order_id", orderId).maybeSingle();
+      if (previousError) return jsonResponse({ error: "আগের ডেলিভারি অবস্থা পড়া যায়নি" }, 500, cors);
       const now = new Date().toISOString();
       const payload: Record<string, unknown> = {
         order_id: orderId,
@@ -275,6 +285,15 @@ Deno.serve(async (req) => {
         .upsert(payload, { onConflict: "order_id" })
         .select("*").single();
       if (error) return jsonResponse({ error: "ডেলিভারি তথ্য সংরক্ষণ করা যায়নি। Migration প্রয়োগ হয়েছে কি না যাচাই করুন।" }, 500, cors);
+      const statusChanged = !previousFulfillment ||
+        previousFulfillment.fulfillment_status !== status ||
+        (previousFulfillment.carrier_name || null) !== (carrierName || null);
+      if (statusChanged) {
+        const { error: eventError } = await adminClient.from("book_order_fulfillment_events").insert({
+          order_id: orderId, fulfillment_status: status, carrier_name: carrierName
+        });
+        if (eventError) return jsonResponse({ error: "ডেলিভারি অবস্থা সংরক্ষিত হয়েছে, তবে Timeline আপডেট হয়নি। Timeline migration প্রয়োগ হয়েছে কি না যাচাই করুন।" }, 500, cors);
+      }
       return jsonResponse({ fulfillment: data }, 200, cors);
     }
 
