@@ -1271,31 +1271,75 @@ function togglePaymentFields() {
 async function searchReceiver() {
     const rawInput = document.getElementById('receiverSearchInput').value.trim();
     if (!rawInput) { showToast('গ্রহীতার আইডি বা মোবাইল নম্বর দিন!', 'error'); return; }
-    const searchTerm = normalizeMobile(rawInput);
-    const isMobile = /^01[3-9]\d{8}$/.test(searchTerm);
+
+    // বাংলা/আরবি অঙ্ককে ইংরেজিতে রূপান্তর এবং মোবাইল নম্বর স্বাভাবিকীকরণ
+    const normalizedDigits = rawInput
+        .replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+        .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+    const digits = normalizedDigits.replace(/\D/g, '');
+    let phone = digits;
+    if (phone.startsWith('00880')) phone = '0' + phone.slice(5);
+    else if (phone.startsWith('880')) phone = '0' + phone.slice(3);
+    else if (phone.length === 10 && phone.startsWith('1')) phone = '0' + phone;
+
+    const isMobile = /^01[3-9]\d{8}$/.test(phone);
     const sb = await initSupabase();
     if (!sb) { showToast('সার্ভার সংযোগ সমস্যা!', 'error'); return; }
+
+    const receiverInfo = document.getElementById('receiverInfo');
+    receiverInfo.classList.add('hidden');
+    selectedReceiver = null;
+
     try {
-        let res;
-        if (isMobile) res = await sb.from('public_members_savings').select('member_id, full_name, mobile').eq('mobile', searchTerm).limit(1);
-        else res = await sb.from('public_members_savings').select('member_id, full_name, mobile').eq('member_id', searchTerm).limit(1);
-        
-        const data = res.data && res.data[0] ? res.data[0] : null;
+        const view = sb.from('public_members_savings').select('member_id, full_name, mobile');
+        let data = null;
+
+        if (isMobile) {
+            // বিভিন্ন প্রচলিত ফরম্যাটে সঠিক নম্বর খোঁজা
+            const variants = [...new Set([
+                phone, phone.slice(1), '88' + phone, '880' + phone.slice(1),
+                '+88' + phone, '+880' + phone.slice(1)
+            ])];
+            for (const candidate of variants) {
+                const res = await sb.from('public_members_savings')
+                    .select('member_id, full_name, mobile')
+                    .eq('mobile', candidate).limit(1);
+                if (res.error) throw res.error;
+                if (res.data && res.data.length) { data = res.data[0]; break; }
+            }
+
+            // +880 বা অন্য ফরম্যাটে সংরক্ষিত নম্বরের জন্য শেষ ১০ অঙ্ক দিয়ে fallback
+            if (!data) {
+                const lastTen = phone.slice(-10);
+                const res = await sb.from('public_members_savings')
+                    .select('member_id, full_name, mobile')
+                    .ilike('mobile', '%' + lastTen).limit(5);
+                if (res.error) throw res.error;
+                data = (res.data || []).find(row =>
+                    String(row.mobile || '').replace(/\D/g, '').endsWith(lastTen)
+                ) || null;
+            }
+        } else {
+            const res = await sb.from('public_members_savings')
+                .select('member_id, full_name, mobile')
+                .eq('member_id', rawInput).limit(1);
+            if (res.error) throw res.error;
+            data = res.data && res.data[0] ? res.data[0] : null;
+        }
+
         if (data) {
             selectedReceiver = data;
-            document.getElementById('receiverName').innerText = data.full_name;
-            document.getElementById('receiverId').innerText = data.member_id;
-            document.getElementById('receiverMobile').innerText = data.mobile;
-            document.getElementById('receiverInfo').classList.remove('hidden');
-            showToast(`গ্রহীতা পাওয়া গেছে: ${data.full_name}`, 'success');
+            document.getElementById('receiverName').innerText = data.full_name || '';
+            document.getElementById('receiverId').innerText = data.member_id || '';
+            document.getElementById('receiverMobile').innerText = data.mobile || '';
+            receiverInfo.classList.remove('hidden');
+            showToast(`গ্রহীতা পাওয়া গেছে: ${data.full_name || data.member_id}`, 'success');
         } else {
-            showToast('গ্রহীতা পাওয়া যায়নি!', 'error');
-            document.getElementById('receiverInfo').classList.add('hidden');
-            selectedReceiver = null;
+            showToast('গ্রহীতা পাওয়া যায়নি! নম্বরটি যাচাই করে আবার চেষ্টা করুন।', 'error');
         }
-    } catch(e) { 
+    } catch(e) {
         console.error('Receiver search error:', e);
-        showToast('সার্চ করতে ব্যর্থ!', 'error'); 
+        showToast('সার্চ করতে ব্যর্থ! ' + (e.message || ''), 'error');
     }
 }
 
