@@ -199,8 +199,13 @@ Deno.serve(async (req) => {
     const role = String(admin.role || "").toLowerCase();
     const isSuperAdmin = ["super_admin", "superadmin", "সুপার অ্যাডমিন", "সুপার এডমিন"].includes(role);
     const permissions = admin.permissions && typeof admin.permissions === "object" ? admin.permissions : {};
-    if (!isSuperAdmin && permissions.bookPayments !== true) {
-      return jsonResponse({ error: "কিতাবের পেমেন্ট আদায়/অনুমোদনের অনুমতি নেই" }, 403, cors);
+    const isFulfillmentAction = body.action === "admin-book-fulfillment-get" ||
+      body.action === "admin-book-fulfillment-update";
+    const canManageBooks = permissions.bookManagement === true ||
+      permissions.book_management === true || permissions.bookOrders === true ||
+      permissions.book_orders === true || permissions.view_book_orders === true;
+    if (!isSuperAdmin && !(isFulfillmentAction ? (canManageBooks || permissions.bookPayments === true) : permissions.bookPayments === true)) {
+      return jsonResponse({ error: isFulfillmentAction ? "কিতাব ব্যবস্থাপনার অনুমতি প্রয়োজন" : "কিতাবের পেমেন্ট আদায়/অনুমোদনের অনুমতি নেই" }, 403, cors);
     }
     const adminName = String(admin.full_name || admin.username || "এডমিন");
     if (body.action === "admin-book-fulfillment-get") {
@@ -210,9 +215,22 @@ Deno.serve(async (req) => {
         .from("book_orders").select("order_id,books,student_name,student_phone,delivery_method,delivery_info")
         .eq("order_id", orderId).maybeSingle();
       if (orderError || !order) return jsonResponse({ error: "অর্ডার পাওয়া যায়নি" }, 404, cors);
-      const { data: fulfillment, error } = await adminClient
+      let { data: fulfillment, error } = await adminClient
         .from("book_order_fulfillment").select("*").eq("order_id", orderId).maybeSingle();
       if (error) return jsonResponse({ error: "ডেলিভারি তথ্য লোড করা যায়নি। Migration প্রয়োগ হয়েছে কি না যাচাই করুন।" }, 500, cors);
+      // Generate a tracking code the first time an admin opens fulfillment for this order.
+      if (!fulfillment) {
+        const { data: created, error: createError } = await adminClient
+          .from("book_order_fulfillment").insert({ order_id: orderId }).select("*").single();
+        if (createError) {
+          // Handle two admins opening the same order at nearly the same time.
+          const retry = await adminClient.from("book_order_fulfillment").select("*").eq("order_id", orderId).maybeSingle();
+          if (retry.error || !retry.data) return jsonResponse({ error: "ট্র্যাকিং নম্বর তৈরি করা যায়নি" }, 500, cors);
+          fulfillment = retry.data;
+        } else {
+          fulfillment = created;
+        }
+      }
       return jsonResponse({ order, fulfillment }, 200, cors);
     }
 
