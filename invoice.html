@@ -886,6 +886,10 @@
                         <span class="label">🆔 অর্ডার</span>
                         <span class="value" id="stickerOrderId">---</span>
                     </div>
+                    <div class="sticker-row">
+                        <span class="label">🔎 ট্র্যাকিং</span>
+                        <span class="value" id="stickerTrackingCode">তৈরি হচ্ছে...</span>
+                    </div>
                     <div class="sticker-book-list">
                         <div class="sticker-book-list-title">📦 প্যাকেজ: অন্তর্ভুক্ত কিতাবসমূহ</div>
                         <ol id="stickerPackageDesc">
@@ -917,7 +921,10 @@
         
         <!-- ===== অ্যাকশন বাটন ===== -->
         <div class="action-buttons no-print">
-            <button onclick="window.print()" class="btn btn-warning"><i class="fas fa-print"></i> প্রিন্ট</button>
+            <button onclick="window.print()" class="btn btn-warning"><i class="fas fa-print"></i> ইনভয়েস প্রিন্ট</button>
+            <button onclick="printSticker('a4')" class="btn btn-success"><i class="fas fa-file-alt"></i> স্টিকার A4</button>
+            <button onclick="printSticker('4x6')" class="btn btn-success"><i class="fas fa-tag"></i> স্টিকার 4×6</button>
+            <button onclick="printSticker('10x15')" class="btn btn-success"><i class="fas fa-tag"></i> স্টিকার 10×15</button>
             <button onclick="downloadPDF()" class="btn btn-danger"><i class="fas fa-file-pdf"></i> PDF</button>
             <button onclick="downloadPNG()" class="btn btn-primary"><i class="fas fa-image"></i> PNG</button>
             <button onclick="shareInvoiceWhatsApp()" class="btn btn-success" style="background:#16a34a;color:#fff;"><i class="fab fa-whatsapp"></i> WhatsApp শেয়ার</button>
@@ -1113,7 +1120,7 @@ async function loadOrderData() {
         }
         
         renderInvoice(data);
-        renderSticker(data);
+        await renderSticker(data);
         
         document.getElementById('displayOrderId').textContent = data.order_id || orderId;
         showToast('✅ অর্ডার লোড সম্পূর্ণ!', 'success');
@@ -1410,83 +1417,113 @@ function shareInvoiceWhatsApp() {
 // স্টিকার রেন্ডার
 // ================================================================
 
-function renderSticker(order) {
+async function renderSticker(order) {
     document.getElementById('stickerReceiverName').textContent = order.student_name || '---';
     document.getElementById('stickerReceiverMobile').textContent = order.student_phone || order.mobile || '---';
-    
+
     let address = '';
     let deliveryInfo = order.delivery_info || {};
     if (typeof deliveryInfo === 'string') {
         try { deliveryInfo = JSON.parse(deliveryInfo); } catch(e) { deliveryInfo = {}; }
     }
-    
     if (order.delivery_method === 'post') {
-        address = `${deliveryInfo.village || ''}, ${deliveryInfo.office || ''}, ${deliveryInfo.thana || ''}, ${deliveryInfo.district || ''}`;
+        address = [deliveryInfo.village, deliveryInfo.office, deliveryInfo.thana, deliveryInfo.district].filter(Boolean).join(', ');
     } else if (order.delivery_method === 'courier') {
-        address = `${deliveryInfo.address || ''} (${deliveryInfo.courier_name || ''})`;
+        address = [deliveryInfo.address, deliveryInfo.courier_name ? '(' + deliveryInfo.courier_name + ')' : ''].filter(Boolean).join(' ');
     } else {
-        address = `${order.district || ''} (সরাসরি সংগ্রহ)`;
+        address = (order.district || '') + ' (সরাসরি সংগ্রহ)';
     }
     document.getElementById('stickerReceiverAddress').textContent = address || '---';
-    
     document.getElementById('stickerOrderId').textContent = order.order_id || '---';
-    
+
     const books = getBooksArray(order);
     const bookList = document.getElementById('stickerPackageDesc');
     if (bookList) {
         bookList.innerHTML = '';
-        const names = books.map(book => {
-            if (typeof book === 'string') return book.trim();
-            return String(book?.name || book?.book_name || book?.title || '').trim();
-        }).filter(Boolean);
-
-        if (names.length) {
-            names.forEach(name => {
-                const item = document.createElement('li');
-                item.textContent = name;
-                bookList.appendChild(item);
-            });
-        } else {
-            const item = document.createElement('li');
-            item.textContent = 'কিতাবের তথ্য পাওয়া যায়নি';
-            bookList.appendChild(item);
+        const names = books.map(book => typeof book === 'string' ? book.trim() : String(book?.name || book?.book_name || book?.title || '').trim()).filter(Boolean);
+        if (names.length) names.forEach(name => {
+            const item = document.createElement('li'); item.textContent = name; bookList.appendChild(item);
+        });
+        else {
+            const item = document.createElement('li'); item.textContent = 'কিতাবের তথ্য পাওয়া যায়নি'; bookList.appendChild(item);
         }
     }
-    
-    document.getElementById('stickerDate').textContent = order.submitted_at ? 
-        new Date(order.submitted_at).toLocaleDateString('bn-BD-u-nu-latn') : '---';
-    
-    const deliveryLabels = {
-        'direct': 'সরাসরি সংগ্রহ',
-        'post': 'ডাক',
-        'courier': 'কুরিয়ার'
-    };
-    document.getElementById('stickerDeliveryMethod').textContent =
-        deliveryLabels[order.delivery_method] || 'সরাসরি সংগ্রহ';
 
-    // স্টিকারের QR একই অর্ডার-নির্দিষ্ট ইনভয়েস লিংক খুলবে
+    document.getElementById('stickerDate').textContent = order.submitted_at
+        ? new Date(order.submitted_at).toLocaleDateString('en-GB', { year:'numeric', month:'2-digit', day:'2-digit', timeZone:'Asia/Dhaka' }) : '---';
+    const deliveryLabels = { direct:'সরাসরি সংগ্রহ', post:'ডাক', courier:'কুরিয়ার' };
+    document.getElementById('stickerDeliveryMethod').textContent = deliveryLabels[order.delivery_method] || 'সরাসরি সংগ্রহ';
+
+    const trackingEl = document.getElementById('stickerTrackingCode');
     const stickerQr = document.getElementById('stickerQr');
-    if (stickerQr) {
-        stickerQr.innerHTML = '';
-        if (typeof QRCode !== 'undefined' && order.order_id) {
-            const verifyUrl = new URL(window.location.href);
-            verifyUrl.search = '?order=' + encodeURIComponent(order.order_id);
-            verifyUrl.hash = '';
-            new QRCode(stickerQr, {
-                text: verifyUrl.toString(),
-                width: 44,
-                height: 44,
-                colorDark: '#064e3b',
-                colorLight: '#ffffff',
-                correctLevel: QRCode.CorrectLevel.M
+    if (stickerQr) stickerQr.innerHTML = '';
+    let trackingCode = '';
+    try {
+        const { data: sessionData } = await supabaseClient.auth.getSession();
+        if (sessionData?.session?.access_token) {
+            const { data: fulfillmentData, error: fulfillmentError } = await supabaseClient.functions.invoke('member-session', {
+                body: { action: 'admin-book-fulfillment-get', order_id: order.order_id }
             });
-        } else {
-            stickerQr.textContent = order.order_id || 'TUKNBD';
-            stickerQr.style.fontSize = '6px';
-            stickerQr.style.overflow = 'hidden';
+            if (fulfillmentError) throw fulfillmentError;
+            trackingCode = fulfillmentData?.fulfillment?.tracking_code || '';
         }
+    } catch (e) {
+        console.warn('Tracking code could not be loaded for sticker:', e);
+    }
+    if (trackingEl) trackingEl.textContent = trackingCode || 'এডমিন প্যানেল থেকে তৈরি করুন';
+    if (stickerQr && trackingCode && typeof QRCode !== 'undefined') {
+        const trackingUrl = new URL('tracking.html', window.location.href);
+        trackingUrl.search = '?t=' + encodeURIComponent(trackingCode);
+        trackingUrl.hash = '';
+        new QRCode(stickerQr, {
+            text: trackingUrl.toString(), width: 88, height: 88,
+            colorDark: '#064e3b', colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.M
+        });
+    } else if (stickerQr) {
+        stickerQr.textContent = trackingCode ? 'QR unavailable' : 'ট্র্যাকিং নম্বর প্রয়োজন';
+        stickerQr.style.fontSize = '7px';
+        stickerQr.style.textAlign = 'center';
     }
     convertInvoiceDigitsToEnglish();
+}
+
+function printSticker(size) {
+    const configs = {
+        a4: { page: 'A4 portrait', width: '190mm', minHeight: '277mm' },
+        '4x6': { page: '4in 6in', width: '96mm', minHeight: '146mm' },
+        '10x15': { page: '100mm 150mm', width: '90mm', minHeight: '140mm' }
+    };
+    const config = configs[size];
+    if (!config) return;
+    document.getElementById('stickerPrintStyle')?.remove();
+    const style = document.createElement('style');
+    style.id = 'stickerPrintStyle';
+    style.textContent = `
+      @page { size: ${config.page}; margin: 2mm; }
+      @media print {
+        body.sticker-print-mode > * { display:none !important; }
+        body.sticker-print-mode #invoiceContainer { display:block !important; margin:0 !important; padding:0 !important; width:100% !important; max-width:none !important; box-shadow:none !important; border:0 !important; }
+        body.sticker-print-mode #invoiceContainer > * { display:none !important; }
+        body.sticker-print-mode #invoiceDataSections { display:block !important; }
+        body.sticker-print-mode .sticker-section { display:block !important; margin:0 !important; padding:0 !important; border:0 !important; page-break-before:auto !important; break-before:auto !important; }
+        body.sticker-print-mode .sticker-slip { width:100% !important; max-width:${config.width} !important; min-height:${config.minHeight} !important; margin:0 auto !important; padding:5mm !important; border-radius:2mm !important; box-sizing:border-box !important; }
+        body.sticker-print-mode .sticker-slip, body.sticker-print-mode .sticker-slip * { -webkit-print-color-adjust:exact !important; print-color-adjust:exact !important; }
+        body.sticker-print-mode .sticker-book-list li { font-size:10pt !important; line-height:1.25 !important; }
+        body.sticker-print-mode .sticker-slip .sticker-row, body.sticker-print-mode .sticker-slip .receiver-info { font-size:10pt !important; line-height:1.2 !important; }
+        body.sticker-print-mode .sticker-book-list-title { font-size:11pt !important; }
+        body.sticker-print-mode .sticker-qr { width:27mm !important; height:27mm !important; flex-basis:27mm !important; }
+        body.sticker-print-mode .sticker-qr img, body.sticker-print-mode .sticker-qr canvas { width:25mm !important; height:25mm !important; max-width:25mm !important; max-height:25mm !important; }
+      }`;
+    document.head.appendChild(style);
+    document.body.classList.add('sticker-print-mode');
+    const cleanup = () => {
+        document.body.classList.remove('sticker-print-mode');
+        style.remove();
+        window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    window.print();
 }
 
 function getBooksArray(order) {
