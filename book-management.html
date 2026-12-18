@@ -1897,7 +1897,7 @@ async function viewBookOrder(orderId) {
         modal.className = 'modal-overlay active';
         modal.id = 'bookOrderQuickDetail';
         modal.innerHTML = '<div class="modal-box" style="max-width:1000px;width:96vw;max-height:92vh;overflow:auto;padding:0">'+
-          '<div class="sticky top-0 z-10 bg-white border-b px-5 py-4 flex flex-wrap items-center justify-between gap-3"><div><div class="text-xs text-gray-500">কিতাব অর্ডার বিস্তারিত</div><h3 class="text-xl font-bold text-gray-900">'+esc(order.order_id || ('#'+order.id))+'</h3></div><div class="flex items-center gap-2"><span class="px-3 py-1 rounded-full text-sm font-semibold '+statusColor+'">'+statusLabel+'</span><button class="btn btn-sm btn-success" onclick="printBookOrder(\''+esc(order.id)+'\')"><i class="fas fa-print"></i> প্রিন্ট</button><button class="btn btn-sm btn-outline" onclick="document.getElementById(\'bookOrderQuickDetail\')?.remove()">বন্ধ করুন ✕</button></div></div>'+
+          '<div class="sticky top-0 z-10 bg-white border-b px-5 py-4 flex flex-wrap items-center justify-between gap-3"><div><div class="text-xs text-gray-500">কিতাব অর্ডার বিস্তারিত</div><h3 class="text-xl font-bold text-gray-900">'+esc(order.order_id || ('#'+order.id))+'</h3></div><div class="flex items-center gap-2"><span class="px-3 py-1 rounded-full text-sm font-semibold '+statusColor+'">'+statusLabel+'</span><button class="btn btn-sm btn-success" onclick="printBookOrder(\''+esc(order.id)+'\')"><i class="fas fa-print"></i> প্রিন্ট</button><button class="btn btn-sm btn-warning" onclick="openBookFulfillment(\''+esc(order.order_id)+'\')"><i class="fas fa-box"></i> প্যাকিং ও ডেলিভারি</button><button class="btn btn-sm btn-outline" onclick="document.getElementById(\'bookOrderQuickDetail\')?.remove()">বন্ধ করুন ✕</button></div></div>'+
           '<div class="p-5 space-y-5">'+
           '<section><h4 class="font-bold text-gray-800 mb-3">👤 শিক্ষার্থী ও সদস্যের তথ্য</h4><div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">'+
           info('শিক্ষার্থীর নাম',order.student_name)+info('সদস্য আইডি',order.member_id)+info('মোবাইল নম্বর',order.mobile || order.student_phone)+info('ইমেইল',order.student_email)+info('জেলা',order.district)+info('মাদরাসা',order.madrasa_name)+info('জামাত',order.class)+info('রোল নম্বর',order.roll_number)+info('শিক্ষার্থী আইডি',order.student_id)+'</div></section>'+
@@ -1915,6 +1915,62 @@ async function viewBookOrder(orderId) {
         document.getElementById('bookOrderQuickDetail')?.remove();
         document.body.appendChild(modal);
     } catch (e) { console.error(e); showToast('অর্ডারের বিস্তারিত পাওয়া যায়নি: ' + e.message, 'error'); }
+}
+
+
+const BOOK_FULFILLMENT_LABELS = {
+  not_started: 'শুরু হয়নি', packing: 'প্যাকিং চলছে', packed: 'প্যাকিং সম্পন্ন',
+  shipped: 'কুরিয়ারে হস্তান্তর', in_transit: 'পথে রয়েছে', delivered: 'ডেলিভারি সম্পন্ন',
+  delivery_failed: 'ডেলিভারি ব্যর্থ', returned: 'ফেরত এসেছে'
+};
+
+async function openBookFulfillment(orderId) {
+  try {
+    const result = await callAdminBookAction('admin-book-fulfillment-get', { order_id: orderId });
+    const order = result.order || {};
+    const fulfillment = result.fulfillment || {};
+    const books = Array.isArray(order.books) ? order.books : (typeof order.books === 'string' ? (()=>{try{return JSON.parse(order.books)}catch(_){return []}})() : []);
+    const items = Array.isArray(fulfillment.packing_items) && fulfillment.packing_items.length
+      ? fulfillment.packing_items
+      : books.map(b => ({ title: String(b.name || 'নামহীন কিতাব'), quantity: Math.max(1, Number(b.quantity) || 1), checked: false }));
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+    const options = Object.entries(BOOK_FULFILLMENT_LABELS).map(([value,label]) => '<option value="'+value+'" '+((fulfillment.fulfillment_status || 'not_started')===value?'selected':'')+'>'+label+'</option>').join('');
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay active'; modal.id = 'bookFulfillmentModal';
+    modal.innerHTML = '<div class="modal-box" style="max-width:760px;width:96vw;max-height:92vh;overflow:auto;padding:22px">'+
+      '<div class="flex justify-between items-center gap-3 mb-4"><div><div class="text-xs text-gray-500">অর্ডার পূরণ ও ডেলিভারি</div><h3 class="text-xl font-bold">'+esc(order.order_id)+'</h3></div><button class="btn btn-sm btn-outline" onclick="document.getElementById(\'bookFulfillmentModal\')?.remove()">বন্ধ ✕</button></div>'+
+      '<div class="rounded-lg border bg-emerald-50 p-3 mb-4"><div class="text-xs text-gray-600">গ্রাহকের ট্র্যাকিং নম্বর</div><div class="flex flex-wrap items-center justify-between gap-2"><strong class="text-lg tracking-wider">'+esc(fulfillment.tracking_code || 'তৈরি হয়নি')+'</strong><button class="btn btn-sm btn-outline" onclick="navigator.clipboard?.writeText(\''+esc(fulfillment.tracking_code || '')+'\').then(()=>showToast(\'ট্র্যাকিং নম্বর কপি হয়েছে\',\'success\'))">কপি</button></div><div class="text-xs text-gray-500 mt-1">এই নম্বরটি স্টিকারে QR কোডের সঙ্গে ব্যবহার করা হবে।</div></div>'+
+      '<label class="block text-sm font-semibold mb-1">ডেলিভারি অবস্থা</label><select id="fulfillmentStatus" class="form-input w-full mb-4">'+options+'</select>'+
+      '<div class="font-bold mb-2">📦 কিতাব প্যাকিং চেকলিস্ট</div><div id="fulfillmentChecklist" class="border rounded-lg divide-y mb-4">'+items.map((item,i)=>'<label class="flex items-center gap-3 p-3"><input type="checkbox" class="fulfillment-check w-4 h-4" data-index="'+i+'" '+(item.checked?'checked':'')+'><span class="flex-1">'+esc(item.title)+'</span><span class="text-sm text-gray-500">× '+Math.max(1,Number(item.quantity)||1)+'</span></label>').join('')+'</div>'+
+      '<label class="block text-sm font-semibold mb-1">কুরিয়ার/পরিবহন সংস্থা</label><input id="fulfillmentCarrier" class="form-input w-full mb-3" maxlength="120" value="'+esc(fulfillment.carrier_name || '')+'" placeholder="যেমন: সুন্দরবন কুরিয়ার">'+
+      '<label class="block text-sm font-semibold mb-1">কুরিয়ার ট্র্যাকিং/রেফারেন্স নম্বর</label><input id="fulfillmentCarrierRef" class="form-input w-full mb-3" maxlength="120" value="'+esc(fulfillment.carrier_tracking_reference || '')+'" placeholder="কুরিয়ারের রেফারেন্স নম্বর">'+
+      '<label class="block text-sm font-semibold mb-1">প্যাকিং/ডেলিভারি নোট</label><textarea id="fulfillmentNote" class="form-input w-full mb-4" rows="2" maxlength="1000">'+esc(fulfillment.packing_note || '')+'</textarea>'+
+      '<div class="flex justify-end gap-2"><button class="btn btn-success" id="saveFulfillmentBtn" onclick="saveBookFulfillment(\''+esc(order.order_id)+'\')"><i class="fas fa-save"></i> সংরক্ষণ করুন</button></div></div>';
+    document.getElementById('bookFulfillmentModal')?.remove(); document.body.appendChild(modal);
+  } catch (e) { console.error(e); showToast('প্যাকিং/ডেলিভারি তথ্য লোড হয়নি: '+e.message, 'error'); }
+}
+
+async function saveBookFulfillment(orderId) {
+  const button = document.getElementById('saveFulfillmentBtn');
+  if (button) { button.disabled = true; button.textContent = 'সংরক্ষণ হচ্ছে...'; }
+  try {
+    const checklist = [...document.querySelectorAll('#fulfillmentChecklist .fulfillment-check')];
+    const packingItems = checklist.map(box => {
+      const row = box.closest('label');
+      return { title: row?.querySelector('span.flex-1')?.textContent?.trim() || '', quantity: Number(row?.querySelector('span.text-sm')?.textContent?.replace(/[^0-9]/g,'')) || 1, checked: box.checked };
+    });
+    const result = await callAdminBookAction('admin-book-fulfillment-update', {
+      order_id: orderId,
+      fulfillment_status: document.getElementById('fulfillmentStatus')?.value || 'not_started',
+      packing_items: packingItems,
+      carrier_name: document.getElementById('fulfillmentCarrier')?.value || '',
+      carrier_tracking_reference: document.getElementById('fulfillmentCarrierRef')?.value || '',
+      packing_note: document.getElementById('fulfillmentNote')?.value || ''
+    });
+    showToast('প্যাকিং ও ডেলিভারি তথ্য সংরক্ষণ হয়েছে।', 'success');
+    document.getElementById('bookFulfillmentModal')?.remove();
+    if (result.fulfillment?.tracking_code) showToast('ট্র্যাকিং নম্বর: '+result.fulfillment.tracking_code, 'success');
+  } catch (e) { showToast('সংরক্ষণ ব্যর্থ: '+e.message, 'error'); if (button) { button.disabled=false; button.innerHTML='<i class="fas fa-save"></i> সংরক্ষণ করুন'; } }
 }
 
 
