@@ -726,7 +726,7 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: "গ্রহীতার আইডি বা মোবাইল নম্বর সঠিকভাবে দিন" }, 400, cors);
     }
 
-    const digits = query.replace(/\\D/g, "");
+    const digits = query.replace(/\D/g, "");
     let receiver: any = null;
     const isPhone = digits.length >= 10 && digits.length <= 14;
     if (isPhone) {
@@ -734,7 +734,7 @@ Deno.serve(async (req) => {
       if (national.startsWith("00880")) national = "0" + national.slice(5);
       else if (national.startsWith("880")) national = "0" + national.slice(3);
       else if (national.length === 10 && national.startsWith("1")) national = "0" + national;
-      if (!/^01[3-9]\\d{8}$/.test(national)) {
+      if (!/^01[3-9]\d{8}$/.test(national)) {
         return jsonResponse({ error: "বাংলাদেশের সঠিক মোবাইল নম্বর দিন" }, 400, cors);
       }
       const lastTen = national.slice(-10);
@@ -768,7 +768,7 @@ Deno.serve(async (req) => {
           return jsonResponse({ error: "গ্রহীতা খুঁজতে ডেটাবেজে সমস্যা হয়েছে" }, 500, cors);
         }
         receiver = (data || []).find((row: any) =>
-          String(row.mobile || "").replace(/\\D/g, "").endsWith(lastTen)
+          String(row.mobile || "").replace(/\D/g, "").endsWith(lastTen)
         ) || null;
       }
     } else {
