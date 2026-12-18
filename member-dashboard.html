@@ -13052,24 +13052,66 @@ async function searchReceiverForTransfer() {
     
     try {
         let data = null;
-        
-        // মোবাইল দিয়ে খুঁজুন
-        const { data: mobileData } = await client
-            .from('members')
-            .select('member_id, full_name, mobile, member_term, monthly_savings, status, refer_code, join_date, approved_at')
-            .eq('mobile', searchQuery)
-            .maybeSingle();
-        
-        if (mobileData) data = mobileData;
-        
-        // আইডি দিয়ে খুঁজুন
-        if (!data) {
-            const { data: idData } = await client
+        const selectFields = 'member_id, full_name, mobile, member_term, monthly_savings, status, refer_code, join_date, approved_at';
+
+        // বাংলা/আরবি অঙ্ক এবং 01 / 880 / +880 মোবাইল ফরম্যাট স্বাভাবিক করুন
+        const normalizedQuery = searchQuery
+            .replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+            .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+        const digitsOnly = normalizedQuery.replace(/\D/g, '');
+        let normalizedPhone = digitsOnly;
+        if (normalizedPhone.startsWith('00880')) normalizedPhone = '0' + normalizedPhone.slice(5);
+        else if (normalizedPhone.startsWith('880')) normalizedPhone = '0' + normalizedPhone.slice(3);
+        else if (normalizedPhone.length === 10 && normalizedPhone.startsWith('1')) normalizedPhone = '0' + normalizedPhone;
+
+        const isMobileQuery = /^01[3-9]\d{8}$/.test(normalizedPhone);
+
+        if (isMobileQuery) {
+            // পরিচিত সব ফরম্যাটে প্রথমে exact match
+            const phoneVariants = [...new Set([
+                normalizedPhone,
+                normalizedPhone.slice(1),
+                '88' + normalizedPhone,
+                '880' + normalizedPhone.slice(1),
+                '+88' + normalizedPhone,
+                '+880' + normalizedPhone.slice(1)
+            ])];
+
+            for (const candidate of phoneVariants) {
+                const { data: matches, error: lookupError } = await client
+                    .from('members')
+                    .select(selectFields)
+                    .eq('mobile', candidate)
+                    .limit(2);
+                if (lookupError) throw lookupError;
+                if (matches && matches.length) {
+                    data = matches[0];
+                    break;
+                }
+            }
+
+            // স্পেস/হাইফেন/কান্ট্রি কোডসহ সংরক্ষিত নম্বরের জন্য suffix fallback
+            if (!data) {
+                const lastTen = normalizedPhone.slice(-10);
+                const { data: matches, error: lookupError } = await client
+                    .from('members')
+                    .select(selectFields)
+                    .ilike('mobile', '%' + lastTen)
+                    .limit(20);
+                if (lookupError) throw lookupError;
+                data = (matches || []).find(member =>
+                    String(member.mobile || '').replace(/\D/g, '').endsWith(lastTen)
+                ) || null;
+            }
+        } else {
+            // সদস্য আইডি দিয়ে খোঁজা
+            const { data: idMatches, error: idError } = await client
                 .from('members')
-                .select('member_id, full_name, mobile, member_term, monthly_savings, status, refer_code, join_date, approved_at')
-                .eq('member_id', searchQuery)
-                .maybeSingle();
-            if (idData) data = idData;
+                .select(selectFields)
+                .eq('member_id', normalizedQuery)
+                .limit(2);
+            if (idError) throw idError;
+            data = idMatches && idMatches[0] ? idMatches[0] : null;
         }
         
         const receiverInfo = document.getElementById('transferReceiverInfo');
