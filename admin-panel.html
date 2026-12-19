@@ -27022,50 +27022,42 @@ async function loadPendingAlerts() {
     }
 
     try {
-        // Head-only exact counts: no row limit and no unnecessary record transfer.
-        const [
-            bookRequestsRes,
-            pendingMembersRes,
-            pendingPaymentsRes,
-            pendingWithdrawalsRes,
-            pendingLoansRes,
-            pendingLoanPaymentsRes,
-            pendingApplicationsRes,
-            pendingTransfersRes
-        ] = await Promise.all([
-            client.from('book_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-            client.from('members').select('member_id', { count: 'exact', head: true }).eq('status', 'pending'),
-            client.from('payments').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-            client.from('withdrawals').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-            client.from('loan_applications').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-            client.from('loan_payments').select('id', { count: 'exact', head: true }).eq('status', 'pending_verification'),
-            client.from('representative_applications').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-            client.from('fund_transfers').select('id', { count: 'exact', head: true }).eq('status', 'pending')
+        // প্রতিটি টেবিলের কাউন্ট আলাদাভাবে সংগ্রহ: একটি টেবিল ব্যর্থ হলেও
+        // fund_transfers-এর Pending Alert যেন বন্ধ না হয়ে যায়।
+        const safeCount = async (query, key) => {
+            try {
+                const result = await query;
+                if (result.error) throw result.error;
+                return { count: Number(result.count || 0), error: null };
+            } catch (error) {
+                console.error('Pending count failed:', key, error);
+                return { count: 0, error };
+            }
+        };
+
+        const entries = await Promise.all([
+            safeCount(client.from('book_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending'), 'bookRequests'),
+            safeCount(client.from('members').select('member_id', { count: 'exact', head: true }).eq('status', 'pending'), 'pendingMembers'),
+            safeCount(client.from('payments').select('id', { count: 'exact', head: true }).eq('status', 'pending'), 'pendingPayments'),
+            safeCount(client.from('withdrawals').select('id', { count: 'exact', head: true }).eq('status', 'pending'), 'pendingWithdrawals'),
+            safeCount(client.from('loan_applications').select('id', { count: 'exact', head: true }).eq('status', 'pending'), 'pendingLoans'),
+            safeCount(client.from('loan_payments').select('id', { count: 'exact', head: true }).eq('status', 'pending_verification'), 'pendingLoanPayments'),
+            safeCount(client.from('representative_applications').select('id', { count: 'exact', head: true }).eq('status', 'pending'), 'pendingApplications'),
+            safeCount(client.from('fund_transfers').select('id', { count: 'exact', head: true }).eq('status', 'pending'), 'pendingTransfers')
         ]);
 
-        const queryResults = [
-            bookRequestsRes, pendingMembersRes, pendingPaymentsRes,
-            pendingWithdrawalsRes, pendingLoansRes, pendingLoanPaymentsRes,
-            pendingApplicationsRes, pendingTransfersRes
-        ];
-        const failedQuery = queryResults.find(result => result.error);
-        if (failedQuery) throw failedQuery.error;
-
-        const counts = {
-            bookRequests: bookRequestsRes.count || 0,
-            pendingMembers: pendingMembersRes.count || 0,
-            pendingPayments: pendingPaymentsRes.count || 0,
-            pendingWithdrawals: pendingWithdrawalsRes.count || 0,
-            pendingLoans: pendingLoansRes.count || 0,
-            pendingLoanPayments: pendingLoanPaymentsRes.count || 0,
-            pendingApplications: pendingApplicationsRes.count || 0,
-            pendingTransfers: pendingTransfersRes.count || 0
-        };
+        const keys = ['bookRequests','pendingMembers','pendingPayments','pendingWithdrawals','pendingLoans','pendingLoanPayments','pendingApplications','pendingTransfers'];
+        const counts = {};
+        const errors = {};
+        keys.forEach((key, index) => {
+            counts[key] = entries[index].count;
+            if (entries[index].error) errors[key] = entries[index].error;
+        });
 
         console.log('🚨 পেন্ডিং কাউন্ট:', counts);
         const totalPending = Object.values(counts).reduce((sum, count) => sum + count, 0);
 
-        if (totalPending === 0) {
+        if (totalPending === 0 && Object.keys(errors).length === 0) {
             container.innerHTML = `
                 <div class="all-clear-box">
                     <i class="fas fa-check-circle icon"></i>
@@ -27088,33 +27080,42 @@ async function loadPendingAlerts() {
         ];
 
         const activeAlerts = alerts.filter(alert => alert.count > 0);
-        let html = `
-            <div class="mb-4 bg-red-50 border-l-4 border-red-500 p-3 rounded-lg">
-                <div class="flex items-center gap-3">
-                    <i class="fas fa-exclamation-triangle text-red-600 text-2xl"></i>
-                    <div>
-                        <p class="font-bold text-red-700">🚨 মোট ${totalPending} টি কাজ বাকি!</p>
-                        <p class="text-sm text-red-600">ক্লিক করে দ্রুত সম্পন্ন করুন</p>
-                    </div>
-                </div>
-            </div>
-            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-        `;
-
-        activeAlerts.forEach(alert => {
+        let html = '';
+        if (totalPending > 0) {
             html += `
-                <div class="alert-card ${alert.color}" onclick="handleAlertClick('${alert.tab}')">
-                    <span class="alert-count-badge">${alert.count}</span>
-                    <div class="alert-icon"><i class="fas ${alert.icon}"></i></div>
-                    <div class="alert-content">
-                        <div class="alert-title">${alert.title}</div>
-                        <div class="alert-count">${alert.count}</div>
+                <div class="mb-4 bg-red-50 border-l-4 border-red-500 p-3 rounded-lg">
+                    <div class="flex items-center gap-3">
+                        <i class="fas fa-exclamation-triangle text-red-600 text-2xl"></i>
+                        <div>
+                            <p class="font-bold text-red-700">🚨 মোট ${totalPending} টি কাজ বাকি!</p>
+                            <p class="text-sm text-red-600">ক্লিক করে দ্রুত সম্পন্ন করুন</p>
+                        </div>
                     </div>
                 </div>
+                <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
             `;
-        });
+            activeAlerts.forEach(alert => {
+                html += `
+                    <div class="alert-card ${alert.color}" onclick="handleAlertClick('${alert.tab}')">
+                        <span class="alert-count-badge">${alert.count}</span>
+                        <div class="alert-icon"><i class="fas ${alert.icon}"></i></div>
+                        <div class="alert-content">
+                            <div class="alert-title">${alert.title}</div>
+                            <div class="alert-count">${alert.count}</div>
+                        </div>
+                    </div>
+                `;
+            });
+            html += '</div>';
+        }
 
-        container.innerHTML = html + `</div>`;
+        if (errors.pendingTransfers) {
+            html += `<div class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">ফান্ড ট্রান্সফারের Pending সংখ্যা পড়া যায়নি: ${String(errors.pendingTransfers.message || errors.pendingTransfers).replace(/[<>&"]/g, '')}</div>`;
+        }
+        if (Object.keys(errors).some(key => key !== 'pendingTransfers')) {
+            html += `<p class="mt-3 text-xs text-amber-700">কিছু অন্যান্য Pending তালিকার সংখ্যা পড়া যায়নি। বিস্তারিত জানতে Console দেখুন।</p>`;
+        }
+        container.innerHTML = html || '<p class="text-gray-500 text-center py-4">কোনো Pending কাজ নেই।</p>';
     } catch (error) {
         console.error('❌ Load pending alerts error:', error);
         container.innerHTML = `
