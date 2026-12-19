@@ -18411,10 +18411,11 @@ async function resetAdminPassword(adminId, adminName) {
         return;
     }
 
-    const newPassword = prompt(`🔐 "${adminName}" এর জন্য নতুন পাসওয়ার্ড দিন (কমপক্ষে ৬ অক্ষর):\n\n⚠️ মনে রাখবেন: পুরনো পাসওয়ার্ড আর কাজ করবে না!`);
-    
-    if (newPassword === null) return; // বাতিল করলে কিছুই হবে না
-    if (newPassword.trim().length < 6) {
+    const newPassword = prompt(`🔐 "${adminName}" এর জন্য পাসওয়ার্ড দিন (কমপক্ষে ৬ অক্ষর):\n\nআগের পাসওয়ার্ডটি আবার চালু করতে চাইলে সেটিই লিখুন।`);
+
+    if (newPassword === null) return;
+    const password = newPassword.trim();
+    if (password.length < 6) {
         showToast('❌ পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!', 'error');
         return;
     }
@@ -18425,40 +18426,44 @@ async function resetAdminPassword(adminId, adminName) {
     try {
         showToast('⏳ পাসওয়ার্ড আপডেট হচ্ছে...', 'info');
 
-        // ১. ডেটাবেসের password_hash আপডেট
-        const { error: dbError } = await client.rpc('admin_update_password', {
-            p_admin_id: parseInt(adminId),
-            p_new_password: newPassword.trim()
+        // প্রথমে Admin login verifier-এর hash আপডেট এবং boolean ফলাফল যাচাই।
+        const { data: dbUpdated, error: dbError } = await client.rpc('admin_update_password', {
+            p_admin_id: parseInt(adminId, 10),
+            p_new_password: password
         });
 
         if (dbError) throw dbError;
+        if (dbUpdated !== true) {
+            throw new Error('Admin পাসওয়ার্ড হ্যাশ আপডেট হয়নি (RPC false ফেরত দিয়েছে)।');
+        }
 
-        // ২. Supabase Auth-এ পাসওয়ার্ড আপডেট
-        const { data: adminData } = await client
+        // Auth account নিশ্চিত করে তারপর Auth password আপডেট।
+        const { data: adminData, error: adminError } = await client
             .from('admins')
             .select('email')
             .eq('id', adminId)
             .single();
 
-        if (adminData && adminData.email) {
-            // নোট: ব্রাউজার থেকে সরাসরি auth.admin.updateUserById কল করা যায় না।
-            // তাই আমরা SQL RPC দিয়ে auth.users টেবিলে পাসওয়ার্ড আপডেট করব।
-            // এটি করার জন্য আমাদের ডেটাবেসে একটি নতুন RPC তৈরি করতে হবে (ধাপ ৩-এ দেওয়া আছে)।
-            const { error: authError } = await client.rpc('update_auth_password_by_admin', {
-                p_admin_id: parseInt(adminId),
-                p_new_password: newPassword.trim()
-            });
-
-            if (authError) {
-                console.warn('⚠️ Auth password update warning:', authError.message);
-            }
+        if (adminError) throw adminError;
+        if (!adminData || !adminData.email) {
+            throw new Error('এই Admin-এর ইমেইল পাওয়া যায়নি; Supabase Auth পাসওয়ার্ড আপডেট করা যায়নি।');
         }
 
-        showToast(`✅ "${adminName}" এর পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে!`, 'success');
-        
+        const { data: authUpdated, error: authError } = await client.rpc('update_auth_password_by_admin', {
+            p_admin_id: parseInt(adminId, 10),
+            p_new_password: password
+        });
+
+        if (authError) throw authError;
+        if (authUpdated !== true) {
+            throw new Error('Admin login hash আপডেট হয়েছে, কিন্তু Supabase Auth পাসওয়ার্ড আপডেট হয়নি।');
+        }
+
+        showToast(`✅ "${adminName}" এর Admin ও Supabase Auth—দুই পাসওয়ার্ডই সফলভাবে আপডেট হয়েছে!`, 'success');
+
     } catch (e) {
         console.error('Reset password error:', e);
-        showToast('❌ পাসওয়ার্ড পরিবর্তন করতে সমস্যা: ' + e.message, 'error');
+        showToast('❌ পাসওয়ার্ড আপডেট সম্পূর্ণ হয়নি: ' + (e.message || 'অজানা ত্রুটি'), 'error');
     }
 }
 
