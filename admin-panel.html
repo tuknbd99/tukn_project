@@ -22684,7 +22684,8 @@ async function loadRealDashboard() {
         // ✅ সব সদস্যের ফান্ড
         const { data: allMembers, error: allMembersError } = await client
             .from('members')
-            .select('referral_bonus, profit_balance_savings, profit_balance_investment, profit_balance_referral, balance');
+            .select('status, referral_bonus, profit_balance_savings, profit_balance_investment, profit_balance_referral, balance')
+            .in('status', ['active', 'approved']);
         if (allMembersError) throw allMembersError;
         
         let totalReferralBonus = 0, totalProfitSavings = 0, totalProfitInvestment = 0;
@@ -22703,7 +22704,7 @@ async function loadRealDashboard() {
         // ✅ লোন আদায়
         const { data: loanPayments, error: loanPaymentsError } = await client
             .from('loan_payments')
-            .select('total_amount, emi_amount')
+            .select('total_amount, emi_amount, late_fee, service_charge')
             .eq('status', 'approved');
         if (loanPaymentsError) throw loanPaymentsError;
         
@@ -22718,20 +22719,43 @@ async function loadRealDashboard() {
         
         // ✅ লোন প্রদান
         const { data: loansGiven, error: loansGivenError } = await client
-            .from('loan_applications').select('amount').eq('status', 'approved');
+            .from('loan_applications').select('amount, service_charge').eq('status', 'approved');
         if (loansGivenError) throw loansGivenError;
         const totalLoanGiven = (loansGiven || []).reduce((s, l) => s + (Number(l.amount) || 0), 0);
         
         // ✅ উত্তোলন
         const { data: allWithdrawals, error: withdrawalsError } = await client
-            .from('withdrawals').select('amount').eq('status', 'approved');
+            .from('withdrawals').select('amount, type, fund_type').eq('status', 'approved');
         if (withdrawalsError) throw withdrawalsError;
         const totalWithdrawal = (allWithdrawals || []).reduce((s, w) => s + (Number(w.amount) || 0), 0);
+        let referralWithdrawal = 0;
+        (allWithdrawals || []).forEach(w => {
+            const fundType = String(w.fund_type || '').trim();
+            const type = String(w.type || '').trim();
+            if (fundType === 'referral_bonus' || fundType === 'রেফারেল বোনাস'
+                || (!fundType && (type.includes('রেফারেল বোনাস') || type.includes('রেফারেল')))) {
+                referralWithdrawal += Number(w.amount) || 0;
+            }
+        });
+        const totalLateFeeCollected = (loanPayments || []).reduce(
+            (sum, p) => sum + (Number(p.late_fee) || 0), 0
+        );
+        let totalServiceChargeCollected = (loanPayments || []).reduce(
+            (sum, p) => sum + (Number(p.service_charge) || 0), 0
+        );
+        const totalServiceChargeExpected = (loansGiven || []).reduce(
+            (sum, loan) => sum + (Number(loan.service_charge) || 0), 0
+        );
         
-        // ✅ হিসাব
-        const totalFund = totalBalance + totalReferralBonus + totalProfit + totalWelfare;
-        const netBalance = totalFund - totalWithdrawal;
-        const totalDue = totalLoanGiven - totalLoanCollected;
+        // ✅ ফান্ড ড্যাশবোর্ডের সঙ্গে একই নীট ব্যালেন্স সূত্র
+        const totalFund = totalBalance + totalProfit + totalWelfare;
+        const totalDue = Math.max(0, totalLoanGiven - totalLoanCollected);
+        if (totalServiceChargeCollected === 0 && totalServiceChargeExpected > 0 && totalDue <= 0) {
+            totalServiceChargeCollected = totalServiceChargeExpected;
+        }
+        const netWithdrawals = Math.max(0, totalWithdrawal - referralWithdrawal);
+        const netBalance = totalFund - totalDue - netWithdrawals
+            + totalLateFeeCollected + totalServiceChargeCollected;
         
         // ✅ সদস্য পরিসংখ্যান
         const { count: totalMembers, error: totalMembersError } = await client
