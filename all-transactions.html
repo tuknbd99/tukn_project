@@ -232,7 +232,7 @@ async function loadAllTransactions() {
             <div class="summary-card"><div class="label">📋 মোট লেনদেন</div><div class="amount">${filtered.length}</div></div>
             <div class="summary-card"><div class="label">💰 মোট জমা</div><div class="amount text-emerald-600">${formatAmountWithText(credit)}</div></div>
             <div class="summary-card"><div class="label">💸 মোট খরচ</div><div class="amount text-red-600">${formatAmountWithText(debit)}</div></div>
-            <div class="summary-card"><div class="label">📊 নীট ব্যালেন্স</div><div class="amount text-blue-600">${formatAmountWithText(credit - debit)}</div></div>
+            <div class="summary-card"><div class="label">💎 সিস্টেম নীট ব্যালেন্স</div><div class="amount text-blue-600">${formatAmountWithText(window._txSystemNetBalance)}</div></div>
         `;
         
         if (filtered.length === 0) { container.innerHTML = `<div class="text-center py-8 text-gray-500">কোনো লেনদেন নেই</div>`; return; }
@@ -263,35 +263,103 @@ async function loadAllTransactions() {
 // ============================================================
 async function loadTxSystemSummary() {
     const client = initSupabaseClient();
-    if (!client) return;
+    if (!client) return null;
     try {
-        const { data: members } = await client.from('members').select('balance, referral_bonus, profit_balance_savings, profit_balance_investment, profit_balance_referral').in('status', ['active', 'approved']);
-        let assets = 0;
-        (members || []).forEach(m => assets += (Number(m.balance)||0) + (Number(m.referral_bonus)||0) + (Number(m.profit_balance_savings)||0) + (Number(m.profit_balance_investment)||0) + (Number(m.profit_balance_referral)||0));
-        
-        const { data: welfare } = await client.from('welfare_fund').select('total');
-        const welfareTotal = (welfare || []).reduce((s, w) => s + (Number(w.total)||0), 0);
-        
-        const { data: loans } = await client.from('loan_applications').select('amount').eq('status', 'approved');
-        const totalLoans = (loans || []).reduce((s, l) => s + (Number(l.amount)||0), 0);
-        
-        const { data: loanPays } = await client.from('loan_payments').select('total_amount, emi_amount').eq('status', 'approved');
-        const totalLoanPaid = (loanPays || []).reduce((s, p) => s + (Number(p.total_amount || p.emi_amount)||0), 0);
-        const loanDue = Math.max(0, totalLoans - totalLoanPaid);
-        
-        const { data: wds } = await client.from('withdrawals').select('amount').eq('status', 'approved');
-        const totalWDs = (wds || []).reduce((s, w) => s + (Number(w.amount)||0), 0);
-        
-        const totalAssets = assets + welfareTotal;
-        const realNetBalance = totalAssets - loanDue - totalWDs;
-        
-        document.getElementById('sysTotalAssets').textContent = formatAmountWithText(totalAssets);
-        document.getElementById('sysLoanDue').textContent = formatAmountWithText(loanDue);
-        document.getElementById('sysWithdrawals').textContent = formatAmountWithText(totalWDs);
-        document.getElementById('sysNetBalance').textContent = formatAmountWithText(realNetBalance);
-    } catch(e) { console.warn(e); }
-}
+        // একই হিসাবনীতি admin-panel.html-এর Fund Dashboard-এর সঙ্গে মিলিয়ে রাখা হয়েছে।
+        const results = await Promise.all([
+            client.from('members')
+                .select('balance, profit_balance_savings, profit_balance_investment, profit_balance_referral')
+                .in('status', ['active', 'approved']),
+            client.from('welfare_fund').select('total'),
+            client.from('loan_applications')
+                .select('amount, service_charge')
+                .eq('status', 'approved'),
+            client.from('loan_payments')
+                .select('total_amount, emi_amount, late_fee, service_charge, status')
+                .eq('status', 'approved'),
+            client.from('withdrawals')
+                .select('amount, type, fund_type')
+                .eq('status', 'approved')
+        ]);
+        for (const result of results) {
+            if (result.error) throw result.error;
+        }
+        const [membersResult, welfareResult, loansResult, loanPaymentsResult, withdrawalsResult] = results;
+        const members = membersResult.data || [];
+        const welfare = welfareResult.data || [];
+        const loans = loansResult.data || [];
+        const loanPayments = loanPaymentsResult.data || [];
+        const withdrawals = withdrawalsResult.data || [];
 
+        // Referral bonus আলাদা থাকে; savings-এ স্থানান্তরিত অর্থ members.balance-এ অন্তর্ভুক্ত।
+        let totalSavings = 0, totalProfit = 0;
+        members.forEach(m => {
+            totalSavings += Number(m.balance) || 0;
+            totalProfit += (Number(m.profit_balance_savings) || 0)
+                + (Number(m.profit_balance_investment) || 0)
+                + (Number(m.profit_balance_referral) || 0);
+        });
+        const totalWelfare = welfare.reduce((sum, w) => sum + (Number(w.total) || 0), 0);
+        const totalAssets = totalSavings + totalProfit + totalWelfare;
+
+        const totalLoanGiven = loans.reduce((sum, loan) => sum + (Number(loan.amount) || 0), 0);
+        const totalLoanCollected = loanPayments.reduce(
+            (sum, p) => sum + (Number(p.total_amount || p.emi_amount) || 0), 0
+        );
+        const loanDue = Math.max(0, totalLoanGiven - totalLoanCollected);
+        const totalLateFeeCollected = loanPayments.reduce(
+            (sum, p) => sum + (Number(p.late_fee) || 0), 0
+        );
+
+        let totalServiceChargeCollected = loanPayments.reduce(
+            (sum, p) => sum + (Number(p.service_charge) || 0), 0
+        );
+        const totalServiceChargeExpected = loans.reduce(
+            (sum, loan) => sum + (Number(loan.service_charge) || 0), 0
+        );
+        if (totalServiceChargeCollected === 0 && totalServiceChargeExpected > 0 && loanDue <= 0) {
+            totalServiceChargeCollected = totalServiceChargeExpected;
+        }
+
+        let wdReferral = 0, wdTotal = 0;
+        withdrawals.forEach(w => {
+            const amount = Number(w.amount) || 0;
+            wdTotal += amount;
+            const fundType = String(w.fund_type || '').trim();
+            const type = String(w.type || '').trim();
+            const isReferral = fundType === 'referral_bonus'
+                || fundType === 'রেফারেল বোনাস'
+                || (!fundType && (type.includes('রেফারেল বোনাস') || type.includes('রেফারেল')));
+            if (isReferral) wdReferral += amount;
+        });
+        const netWithdrawals = Math.max(0, wdTotal - wdReferral);
+        const netBalance = totalAssets - loanDue - netWithdrawals
+            + totalLateFeeCollected + totalServiceChargeCollected;
+
+        const setText = (id, value) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = formatAmountWithText(value);
+        };
+        setText('sysTotalAssets', totalAssets);
+        setText('sysLoanDue', loanDue);
+        setText('sysWithdrawals', wdTotal);
+        setText('sysNetBalance', netBalance);
+
+        // Summary card-এও একই system net balance দেখানো হবে, ফিল্টার করা লেনদেনের যোগ-বিয়োগ নয়।
+        window._txSystemNetBalance = netBalance;
+        const netCard = document.querySelector('#txSummary .summary-card:last-child');
+        if (netCard) {
+            const label = netCard.querySelector('.label');
+            const amount = netCard.querySelector('.amount');
+            if (label) label.textContent = '💎 সিস্টেম নীট ব্যালেন্স';
+            if (amount) amount.textContent = formatAmountWithText(netBalance);
+        }
+        return { totalAssets, loanDue, wdTotal, netWithdrawals, totalLateFeeCollected, totalServiceChargeCollected, netBalance };
+    } catch(e) {
+        console.warn('System balance summary failed:', e);
+        return null;
+    }
+}
 // ============================================================
 // বিস্তারিত মডাল
 // ============================================================
