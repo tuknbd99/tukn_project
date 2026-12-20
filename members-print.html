@@ -925,7 +925,10 @@ async function loadSelectedMembersTransactions(client, members) {
         fetchAllTransactionPages(() => client.from('referral_bonus_log').select('*').in('member_id', memberIds)),
         fetchAllTransactionPages(() => client.from('profit_distribution_history').select('*').in('member_id', memberIds)),
         // admin_balance_adjustments ইচ্ছাকৃতভাবে প্রিন্টে আনা হয় না: এটি অভ্যন্তরীণ ম্যানুয়াল হিসাব।
-        fetchAllTransactionPages(() => client.from('ledger_transactions').select('*').in('member_id', memberIds))
+        fetchAllTransactionPages(() => client.from('ledger_transactions').select('*').in('member_id', memberIds)),
+        // অনুমোদিত সদস্য-টু-সদস্য ফান্ড ট্রান্সফার: প্রেরক ও প্রাপক—দুই পাশের বিবরণী
+        fetchAllTransactionPages(() => client.from('fund_transfers').select('*').in('sender_id', memberIds)),
+        fetchAllTransactionPages(() => client.from('fund_transfers').select('*').in('receiver_id', memberIds))
     ]);
 
     const add = (memberId, item) => {
@@ -970,6 +973,45 @@ async function loadSelectedMembersTransactions(client, members) {
         method: t.bank_name || '-', reference: t.voucher || '-',
         status: 'অনুমোদিত', source: 'লেজার'
     }));
+
+    // একই fund_transfers রেকর্ড থেকে প্রেরকের কর্তন ও প্রাপকের সঞ্চয় জমা দেখানো হবে।
+    const transferRows = new Map();
+    [...queries[5], ...queries[6]].forEach(t => {
+        if (t?.id != null) transferRows.set(String(t.id), t);
+    });
+    const memberNameById = Object.fromEntries(members.map(m => [m.member_id, m.full_name || m.member_id]));
+    transferRows.forEach(t => {
+        if (!isApprovedRecord(t)) return;
+        const amount = Number(t.amount) || 0;
+        if (amount <= 0) return;
+        const fundType = String(t.fund_type || 'সঞ্চয়').trim();
+        const isReferralSource = fundType.includes('রেফারেল');
+        const date = t.approved_at || t.updated_at || t.requested_at || t.created_at;
+        const reference = t.transaction_id || ('TRANSFER-' + t.id);
+        const note = t.note || 'সদস্যের মধ্যে ফান্ড স্থানান্তর';
+        const senderName = memberNameById[t.receiver_id] || t.receiver_id || 'অন্য সদস্য';
+        const receiverName = memberNameById[t.sender_id] || t.sender_id || 'অন্য সদস্য';
+
+        // প্রেরকের উৎস ফান্ড থেকে কর্তন
+        add(t.sender_id, {
+            approved: true, date,
+            type: isReferralSource ? 'রেফারেল বোনাস স্থানান্তর' : 'সঞ্চয় স্থানান্তর',
+            amount, direction: 'উত্তোলন',
+            details: 'প্রাপক: ' + senderName + ' — ' + note,
+            method: 'অভ্যন্তরীণ স্থানান্তর', reference,
+            status: 'অনুমোদিত', source: 'সদস্য ট্রান্সফার'
+        });
+
+        // প্রাপকের অ্যাকাউন্টে সব উৎসের অর্থই সঞ্চয়/মূলধন হিসেবে জমা
+        add(t.receiver_id, {
+            approved: true, date,
+            type: 'সঞ্চয় জমা (স্থানান্তর)',
+            amount, direction: 'জমা',
+            details: 'প্রেরক: ' + receiverName + ' (' + fundType + ') — ' + note,
+            method: 'অভ্যন্তরীণ স্থানান্তর', reference,
+            status: 'অনুমোদিত', source: 'সদস্য ট্রান্সফার'
+        });
+    });
 
     Object.values(result).forEach(rows => rows.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)));
     return result;
