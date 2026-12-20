@@ -919,13 +919,20 @@ async function loadSelectedMembersTransactions(client, members) {
     const result = Object.fromEntries(memberIds.map(id => [id, []]));
     if (!memberIds.length) return result;
 
+    const memberNames = Object.fromEntries(
+        members.map(m => [m.member_id, m.full_name || m.member_id])
+    );
+
     const queries = await Promise.all([
         fetchAllTransactionPages(() => client.from('payments').select('*').in('member_id', memberIds)),
         fetchAllTransactionPages(() => client.from('withdrawals').select('*').in('member_id', memberIds)),
         fetchAllTransactionPages(() => client.from('referral_bonus_log').select('*').in('member_id', memberIds)),
         fetchAllTransactionPages(() => client.from('profit_distribution_history').select('*').in('member_id', memberIds)),
         // admin_balance_adjustments ইচ্ছাকৃতভাবে প্রিন্টে আনা হয় না: এটি অভ্যন্তরীণ ম্যানুয়াল হিসাব।
-        fetchAllTransactionPages(() => client.from('ledger_transactions').select('*').in('member_id', memberIds))
+        fetchAllTransactionPages(() => client.from('ledger_transactions').select('*').in('member_id', memberIds)),
+        // ফান্ড ট্রান্সফার: প্রেরক ও প্রাপক উভয় দিক থেকে রেকর্ড সংগ্রহ
+        fetchAllTransactionPages(() => client.from('fund_transfers').select('*').in('sender_id', memberIds)),
+        fetchAllTransactionPages(() => client.from('fund_transfers').select('*').in('receiver_id', memberIds))
     ]);
 
     const add = (memberId, item) => {
@@ -942,6 +949,7 @@ async function loadSelectedMembersTransactions(client, members) {
         method: p.payment_method || '-', reference: p.transaction_id || p.voucher_slip_no || '-',
         status: 'অনুমোদিত', source: 'পেমেন্ট'
     }));
+
     queries[1].forEach(w => add(w.member_id, {
         approved: isApprovedRecord(w), date: w.approved_at, type: w.type || w.fund_type || 'উত্তোলন',
         amount: Number(w.amount) || 0, direction: 'উত্তোলন',
@@ -949,6 +957,7 @@ async function loadSelectedMembersTransactions(client, members) {
         reference: w.voucher_no || w.transaction_id || '-',
         status: 'অনুমোদিত', source: 'উত্তোলন'
     }));
+
     queries[2].forEach(r => add(r.member_id, {
         approved: isPostedReferralBonus(r),
         date: r.created_at, type: 'রেফারেল বোনাস',
@@ -956,12 +965,14 @@ async function loadSelectedMembersTransactions(client, members) {
         details: 'লেভেল L' + (r.level || 1), method: '-', reference: 'REF-' + (r.id ?? '-'),
         status: 'অনুমোদিত', source: 'রেফারেল'
     }));
+
     queries[3].forEach(p => add(p.member_id, {
         approved: isCompletedProfitRecord(p), date: p.distributed_at || p.created_at, type: 'লভ্যাংশ',
         amount: Number(p.total_received ?? p.amount) || 0, direction: 'জমা',
         details: [p.month, p.year].filter(Boolean).join(' ') || p.profit_type || 'লভ্যাংশ', method: '-', reference: 'PROFIT-' + (p.id ?? '-'),
         status: 'অনুমোদিত', source: 'লভ্যাংশ'
     }));
+
     queries[4].forEach(t => add(t.member_id, {
         approved: isApprovedRecord(t, t.approval_status ? 'approval_status' : 'status'),
         date: t.date || t.created_at, type: t.type === 'income' ? 'লেজার আয়' : 'লেজার ব্যয়',
@@ -971,7 +982,63 @@ async function loadSelectedMembersTransactions(client, members) {
         status: 'অনুমোদিত', source: 'লেজার'
     }));
 
-    Object.values(result).forEach(rows => rows.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)));
+    // একই ট্রান্সফার দুই query-তে এলে transaction id দিয়ে একবারই প্রক্রিয়া হবে।
+    const transferMap = new Map();
+    [...queries[5], ...queries[6]].forEach(t => {
+        const key = t.id != null ? String(t.id) : (t.transaction_id || '');
+        if (key) transferMap.set(key, t);
+    });
+
+    transferMap.forEach(t => {
+        const transferStatus = String(t.status || '').trim().toLowerCase();
+        if (!['approved', 'completed'].includes(transferStatus)) return;
+
+        const amount = Number(t.amount) || 0;
+        if (amount <= 0) return;
+
+        const senderId = t.sender_id;
+        const receiverId = t.receiver_id;
+        const fundType = String(t.fund_type || '').trim().toLowerCase();
+        const isReferral = /রেফারেল|referral/.test(fundType);
+        const transferDate = t.completed_at || t.approved_at || t.requested_at;
+        const reference = t.transaction_id || ('TFR-' + (t.id ?? '-'));
+        const note = t.note || 'ফান্ড ট্রান্সফার';
+
+        // প্রেরকের হিসাবে উৎস ফান্ড থেকে টাকা কমবে।
+        add(senderId, {
+            approved: true,
+            date: transferDate,
+            type: isReferral ? 'রেফারেল বোনাস স্থানান্তর' : 'সঞ্চয় স্থানান্তর',
+            amount,
+            direction: 'উত্তোলন',
+            details: 'প্রাপক: ' + (memberNames[receiverId] || receiverId || '-') +
+                ' | ফান্ড: ' + (t.fund_type || 'সঞ্চয়') + ' | ' + note,
+            method: 'অভ্যন্তরীণ ট্রান্সফার',
+            reference,
+            status: 'অনুমোদিত',
+            source: 'ফান্ড ট্রান্সফার'
+        });
+
+        // প্রাপকের হিসাবে উৎস যাই হোক, জমাটি সঞ্চয় হিসেবে গণ্য হবে।
+        add(receiverId, {
+            approved: true,
+            date: transferDate,
+            type: 'সঞ্চয় জমা',
+            amount,
+            direction: 'জমা',
+            details: 'প্রেরক: ' + (memberNames[senderId] || senderId || '-') +
+                ' | উৎস: ' + (isReferral ? 'প্রেরকের রেফারেল বোনাস' : 'প্রেরকের সঞ্চয়') +
+                ' | ' + note,
+            method: 'অভ্যন্তরীণ ট্রান্সফার',
+            reference,
+            status: 'অনুমোদিত',
+            source: 'ফান্ড ট্রান্সফার'
+        });
+    });
+
+    Object.values(result).forEach(rows =>
+        rows.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0))
+    );
     return result;
 }
 
