@@ -2679,6 +2679,25 @@ body.dark-mode .all-clear-box p {
     .main-content .data-table td, .main-content .data-table th { padding: 11px 13px; }
     .main-content .data-table tbody tr:hover td { background: #f7fbfa; }
     .monthly-collection-wrap { max-width: 100%; }
+    .monthly-collection-grid {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+        width: 100%;
+    }
+    .monthly-collection-grid .monthly-collection-card {
+        min-width: 0; min-height: 0; padding: 14px 16px; gap: 12px;
+        border-left-width: 4px;
+    }
+    .monthly-collection-grid .monthly-collection-icon {
+        width: 42px; height: 42px; flex-basis: 42px; border-radius: 12px; font-size: 19px;
+    }
+    .monthly-withdrawal-card { border-left-color: #d97706; background: linear-gradient(115deg,#fff 0%,#fffbeb 100%); }
+    .monthly-withdrawal-card .monthly-collection-icon { background: linear-gradient(145deg,#f59e0b,#b45309); }
+    .monthly-withdrawal-card .value { color: #b45309; }
+    .monthly-withdrawal-card .monthly-collection-status { background: #fef3c7; color: #92400e; }
+    @media (max-width: 640px) {
+        .monthly-collection-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+        .monthly-collection-grid .monthly-collection-card { padding: 12px 13px; gap: 10px; }
+    }
     .monthly-collection-card {
         min-height: 116px;
         display: flex;
@@ -3114,18 +3133,30 @@ body.dark-mode .all-clear-box p {
 
 
 
-    <!-- চলতি মাসের আদায়: loadRealDashboard() এই কার্ডের মান ও মাসের নাম আপডেট করে -->
-    <section class="monthly-collection-wrap mb-6 no-print" aria-label="চলতি মাসের আদায়">
-        <div class="stat-card collection monthly-collection-card">
-            <div class="monthly-collection-icon"><i class="fas fa-calendar-check"></i></div>
-            <div class="monthly-collection-copy">
-                <p class="label">চলতি মাসের আদায়</p>
-                <p class="value" id="dashMonthlyCollection">হিসাব লোড হচ্ছে...</p>
-                <p class="monthly-collection-caption">চলতি মাসে জমা হওয়া অনুমোদিত সঞ্চয় পেমেন্ট</p>
+    <!-- চলতি মাসের অনুমোদিত সঞ্চয় জমা ও উত্তোলনের সংক্ষিপ্ত হিসাব -->
+    <section class="monthly-collection-wrap mb-6 no-print" aria-label="চলতি মাসের জমা ও উত্তোলন">
+        <div class="monthly-collection-grid">
+            <div class="stat-card collection monthly-collection-card">
+                <div class="monthly-collection-icon"><i class="fas fa-calendar-check"></i></div>
+                <div class="monthly-collection-copy">
+                    <p class="label">চলতি মাসের সংগ্রহ</p>
+                    <p class="value" id="dashMonthlyCollection">হিসাব লোড হচ্ছে...</p>
+                    <p class="monthly-collection-caption">অনুমোদিত সঞ্চয় পেমেন্ট</p>
+                </div>
+                <div class="monthly-collection-status">
+                    <span class="monthly-live-dot"></span><span>লাইভ</span>
+                </div>
             </div>
-            <div class="monthly-collection-status">
-                <span class="monthly-live-dot"></span>
-                <span>লাইভ হিসাব</span>
+            <div class="stat-card collection monthly-collection-card monthly-withdrawal-card">
+                <div class="monthly-collection-icon"><i class="fas fa-hand-holding-usd"></i></div>
+                <div class="monthly-collection-copy">
+                    <p class="label">চলতি মাসের উত্তোলন</p>
+                    <p class="value" id="dashMonthlyWithdrawal">হিসাব লোড হচ্ছে...</p>
+                    <p class="monthly-collection-caption">অনুমোদিত উত্তোলন</p>
+                </div>
+                <div class="monthly-collection-status">
+                    <span class="monthly-live-dot"></span><span>লাইভ</span>
+                </div>
             </div>
         </div>
     </section>
@@ -22632,8 +22663,23 @@ async function loadRealDashboard() {
             (s, p) => s + (Number(p.amount) || 0), 0
         );
         const monthlyCount = monthlyPayments?.length || 0;
-        
+
+        // ✅ চলতি মাসে অনুমোদিত উত্তোলন (approved_at ভিত্তিক)
+        const { data: monthlyWithdrawals, error: monthlyWithdrawalsError } = await client
+            .from('withdrawals')
+            .select('amount, approved_at')
+            .eq('status', 'approved')
+            .gte('approved_at', currentFirstDay)
+            .lte('approved_at', currentLastDay);
+        if (monthlyWithdrawalsError) throw monthlyWithdrawalsError;
+
+        const monthlyWithdrawal = (monthlyWithdrawals || []).reduce(
+            (sum, w) => sum + (Number(w.amount) || 0), 0
+        );
+        const monthlyWithdrawalCount = monthlyWithdrawals?.length || 0;
+
         console.log(`💰 Monthly collection: ${monthlyCollection} Tk (${monthlyCount} payments)`);
+        console.log(`💸 Monthly withdrawals: ${monthlyWithdrawal} Tk (${monthlyWithdrawalCount} records)`);
         
         // ✅ সব সদস্যের ফান্ড
         const { data: allMembers, error: allMembersError } = await client
@@ -22708,6 +22754,7 @@ async function loadRealDashboard() {
         };
         
         setText('dashMonthlyCollection', formatAmountWithText(monthlyCollection));
+        setText('dashMonthlyWithdrawal', formatAmountWithText(monthlyWithdrawal));
         setText('dashSavingsProfit', formatAmountWithText(totalProfitSavings));
         setText('dashInvestmentProfit', formatAmountWithText(totalProfitInvestment));
         setText('dashReferralBonus', formatAmountWithText(totalReferralBonus));
@@ -22725,33 +22772,31 @@ async function loadRealDashboard() {
         setText('statInactiveMembers', inactiveMembers || 0);
         setText('statTotalMembers2', totalMembers || 0);
         
-        // ✅ Label + hint
-        const collectionEl = document.getElementById('dashMonthlyCollection');
-        if (collectionEl) {
-            const card = collectionEl.closest('.stat-card') || collectionEl.parentElement?.parentElement;
-            if (card) {
-                const labelEl = card.querySelector('.label');
-                if (labelEl) labelEl.textContent = `📆 ${currentMonthName} ${bdYear} সংগ্রহ`;
-                
-                const oldInfo = card.querySelector('.monthly-context-info');
-                if (oldInfo) oldInfo.remove();
-                
-                const infoDiv = document.createElement('div');
-                infoDiv.className = 'monthly-context-info';
-                if (monthlyCount > 0) {
-                    infoDiv.style.cssText = 'margin-top: 4px; padding: 3px 6px; background: rgba(5,150,105,0.1); border-radius: 4px; font-size: 10px; color: #065f46; text-align: center;';
-                    infoDiv.textContent = `✅ ${monthlyCount} টি payment`;
-                } else {
-                    infoDiv.style.cssText = 'margin-top: 4px; padding: 3px 6px; background: rgba(0,0,0,0.04); border-radius: 4px; font-size: 10px; color: #6b7280; text-align: center;';
-                    infoDiv.textContent = 'এই মাসে এখনো জমা পড়েনি';
-                }
-                card.appendChild(infoDiv);
-            }
-        }
+        // ✅ মাসের নাম ও অনুমোদিত রেকর্ড সংখ্যা — দুই কার্ডেই সংক্ষিপ্তভাবে
+        const updateMonthlyCardInfo = (valueId, label, count, emptyText, isWithdrawal = false) => {
+            const valueEl = document.getElementById(valueId);
+            const card = valueEl?.closest('.stat-card');
+            if (!card) return;
+            const labelEl = card.querySelector('.label');
+            if (labelEl) labelEl.textContent = `📆 ${currentMonthName} ${bdYear} ${label}`;
+            card.querySelector('.monthly-context-info')?.remove();
+            const infoDiv = document.createElement('div');
+            infoDiv.className = 'monthly-context-info';
+            infoDiv.style.cssText = isWithdrawal
+                ? 'margin-top:4px;padding:3px 6px;background:rgba(217,119,6,.10);border-radius:4px;font-size:10px;color:#92400e;text-align:center;'
+                : 'margin-top:4px;padding:3px 6px;background:rgba(5,150,105,.1);border-radius:4px;font-size:10px;color:#065f46;text-align:center;';
+            infoDiv.textContent = count > 0
+                ? `✅ ${count} টি অনুমোদিত রেকর্ড`
+                : emptyText;
+            card.appendChild(infoDiv);
+        };
+        updateMonthlyCardInfo('dashMonthlyCollection', 'সংগ্রহ', monthlyCount, 'এই মাসে জমা নেই');
+        updateMonthlyCardInfo('dashMonthlyWithdrawal', 'উত্তোলন', monthlyWithdrawalCount, 'এই মাসে উত্তোলন নেই', true);
         
         console.log('✅ ড্যাশবোর্ড আপডেট সম্পূর্ণ!');
         console.log(`   📆 ${currentMonthName} ${bdYear}: ${monthlyCollection} Tk`);
-        console.log(`   📊 ${monthlyCount} payments`);
+        console.log(`   📊 ${monthlyCount} approved savings payments`);
+        console.log(`   💸 ${monthlyWithdrawalCount} approved withdrawals`);
         console.log(`   💸 Withdrawal: ${totalWithdrawal}`);
         console.log(`   🏦 Net Balance: ${netBalance}`);
         
