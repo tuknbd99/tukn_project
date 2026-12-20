@@ -3175,9 +3175,9 @@ body.dark-mode .all-clear-box p {
                         <span class="text-2xl">🎁</span>
                         <span class="text-xs bg-amber-200 text-amber-700 px-2 py-0.5 rounded-full">বোনাস</span>
                     </div>
-                    <p class="text-xs text-gray-600 mb-1">মোট রেফারেল বোনাস</p>
+                    <p class="text-xs text-gray-600 mb-1">অবশিষ্ট রেফারেল বোনাস</p>
                     <p class="text-xl font-bold text-amber-700" id="fundTotalReferral">৳ ০</p>
-                    <p class="text-xs text-amber-500 mt-1">রেফারেল থেকে অর্জিত</p>
+                    <p class="text-xs text-amber-500 mt-1">উত্তোলন ও সঞ্চয় স্থানান্তরের পর</p>
                 </div>
                 
                 <div class="bg-gradient-to-br from-pink-50 to-pink-100 p-4 rounded-xl border-2 border-pink-300">
@@ -3190,6 +3190,21 @@ body.dark-mode .all-clear-box p {
                     <p class="text-xs text-pink-500 mt-1">সামাজিক তহবিল</p>
                 </div>
             </div>
+
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-2 mt-3">
+                <div class="bg-amber-50 border border-amber-200 rounded-lg p-3">
+                    <p class="text-xs text-amber-700 mb-1">রেফারেল বোনাস অর্জিত</p>
+                    <p class="font-bold text-amber-800" id="fundReferralEarned">৳ ০</p>
+                </div>
+                <div class="bg-sky-50 border border-sky-200 rounded-lg p-3">
+                    <p class="text-xs text-sky-700 mb-1">সঞ্চয়ে স্থানান্তর</p>
+                    <p class="font-bold text-sky-800" id="fundReferralTransferred">৳ ০</p>
+                </div>
+                <div class="bg-rose-50 border border-rose-200 rounded-lg p-3">
+                    <p class="text-xs text-rose-700 mb-1">রেফারেল থেকে উত্তোলন</p>
+                    <p class="font-bold text-rose-800" id="fundReferralWithdrawn">৳ ০</p>
+                </div>
+            </div>
             
             <div class="mt-3 bg-gradient-to-r from-emerald-500 to-emerald-700 text-white p-4 rounded-xl shadow-md">
                 <div class="flex justify-between items-center flex-wrap gap-2">
@@ -3198,7 +3213,7 @@ body.dark-mode .all-clear-box p {
                         <p class="text-2xl font-extrabold" id="fundTotalAssets">৳ ০</p>
                     </div>
                     <div class="text-right text-xs opacity-80">
-                        <p>মূলধন + লভ্যাংশ + রেফারেল + কল্যাণ</p>
+                        <p>মূলধন + লভ্যাংশ + কল্যাণ (রেফারেল বাদে)</p>
                     </div>
                 </div>
             </div>
@@ -3484,7 +3499,7 @@ body.dark-mode .all-clear-box p {
                 transition: all 0.2s;
             ">
                 <span style="color: #065f46 !important; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px;">
-                    💸 মোট উত্তোলন (−)
+                    💸 মূল ফান্ডের উত্তোলন (রেফারেল বাদে) (−)
                 </span>
                 <span id="nbWithdrawals" style="color: #dc2626 !important; font-weight: 800; font-size: 16px; font-family: monospace;">৳ ০</span>
             </div>
@@ -22773,7 +22788,7 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
             
             try {
                 // Independent data sources are fetched together to reduce dashboard wait time.
-                const [membersResult, welfareResult, loansResult, loanPaymentsResult, withdrawalsResult] = await Promise.all([
+                const [membersResult, welfareResult, loansResult, loanPaymentsResult, withdrawalsResult, referralLogsResult, referralLedgerResult] = await Promise.all([
                     client.from('members')
                         .select('member_id, full_name, status, balance, referral_bonus, profit_balance_savings, profit_balance_investment, profit_balance_referral')
                         .in('status', ['active', 'approved']),
@@ -22786,9 +22801,14 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                         .eq('status', 'approved'),
                     client.from('withdrawals')
                         .select('amount, type, fund_type, status')
-                        .eq('status', 'approved')
+                        .eq('status', 'approved'),
+                    client.from('referral_bonus_log').select('amount, level'),
+                    client.from('main_ledger')
+                        .select('amount, source, is_reversed')
+                        .eq('account', 'referral_bonus')
+                        .eq('action', 'debit')
                 ]);
-                for (const result of [membersResult, welfareResult, loansResult, loanPaymentsResult, withdrawalsResult]) {
+                for (const result of [membersResult, welfareResult, loansResult, loanPaymentsResult, withdrawalsResult, referralLogsResult, referralLedgerResult]) {
                     if (result.error) throw result.error;
                 }
                 const members = membersResult.data || [];
@@ -22796,6 +22816,18 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                 const loans = loansResult.data || [];
                 const loanPayments = loanPaymentsResult.data || [];
                 const withdrawals = withdrawalsResult.data || [];
+                const referralLogs = referralLogsResult.data || [];
+                const referralDebits = (referralLedgerResult.data || []).filter(d => d.is_reversed !== true);
+                const totalReferralEarned = referralLogs
+                    .filter(log => Number(log.level) >= 1 && Number(log.level) <= 10)
+                    .reduce((sum, log) => sum + (Number(log.amount) || 0), 0);
+                const totalReferralWithdrawn = referralDebits
+                    .filter(d => d.source === 'withdrawal')
+                    .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+                const totalReferralTransferred = referralDebits
+                    .filter(d => d.source === 'internal_transfer')
+                    .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+                const totalReferralRemaining = Math.max(0, totalReferralEarned - totalReferralWithdrawn - totalReferralTransferred);
                 
                 const allMembers = members || [];
                 
@@ -22942,13 +22974,16 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                 console.log(`💸 Withdrawals: Total=${wdTotal}, Capital=${wdCapital}, Referral=${wdReferral}`);
                 
                 // ✅ ৭. নীট ব্যালেন্স
-                const totalAssets = totalSavings + totalReferral + totalProfit + totalWelfare;
+                // Referral bonus is held separately. Transfers to savings are already
+                // included in members.balance, so never add them to assets again.
+                const totalAssets = totalSavings + totalProfit + totalWelfare;
                 const loanDue = Math.max(0, totalLoanGiven - totalLoanCollected);
+                const netWithdrawals = Math.max(0, wdTotal - wdReferral);
                 
                 const netBalance = 
                     totalAssets 
                     - loanDue 
-                    - wdTotal 
+                    - netWithdrawals 
                     + totalLateFeeCollected 
                     + totalServiceChargeCollected;
                 
@@ -22970,7 +23005,10 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                 setText('fundTotalSavings', formatAmountWithText(totalSavings));
                 setText('fundTotalSavingsCount', `${memberCount} জন সদস্য`);
                 setText('fundTotalProfit', formatAmountWithText(totalProfit));
-                setText('fundTotalReferral', formatAmountWithText(totalReferral));
+                setText('fundTotalReferral', formatAmountWithText(totalReferralRemaining));
+                setText('fundReferralEarned', formatAmountWithText(totalReferralEarned));
+                setText('fundReferralTransferred', formatAmountWithText(totalReferralTransferred));
+                setText('fundReferralWithdrawn', formatAmountWithText(totalReferralWithdrawn));
                 setText('fundTotalWelfare', formatAmountWithText(totalWelfare));
                 setText('fundTotalAssets', formatAmountWithText(totalAssets));
                 
@@ -22999,7 +23037,7 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                 
                 setText('nbTotalAssets', formatAmountWithText(totalAssets));
                 setText('nbLoanDue', formatAmountWithText(loanDue));
-                setText('nbWithdrawals', formatAmountWithText(wdTotal));
+                setText('nbWithdrawals', formatAmountWithText(netWithdrawals));
                 setText('nbLateFee', formatAmountWithText(totalLateFeeCollected));
                 setText('nbServiceCharge', formatAmountWithText(totalServiceChargeCollected));
                 setText('nbFinalBalance', formatAmountWithText(netBalance));
@@ -23036,7 +23074,8 @@ console.log('✅ loadRealDashboard() FIXED version loaded');
                     totalLoanGiven, totalLoanCollected, loanDue,
                     totalLateFeeCollected, totalLateFeeWaived,
                     totalServiceChargeCollected,
-                    wdTotal, netBalance,
+                    wdTotal, netWithdrawals, netBalance,
+                    totalReferralEarned, totalReferralTransferred, totalReferralWithdrawn, totalReferralRemaining,
                     loadedAt: new Date().toISOString()
                 };
                 
