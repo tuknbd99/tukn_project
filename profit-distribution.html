@@ -746,7 +746,22 @@ async function confirmDistribution() {
                         p_year: year
                     });
 
+                    const periodKey = 'PROFIT-DIST-' + year + '-' + String(getMonthIndex(month) + 1).padStart(2, '0');
                     if (updateError) {
+                        const { data: existingLedger } = await client
+                            .from('main_ledger')
+                            .select('approval_status, amount')
+                            .eq('member_id', m.member_id)
+                            .eq('account', 'profit_savings')
+                            .eq('source', 'profit_distribution')
+                            .eq('reference_id', periodKey)
+                            .maybeSingle();
+
+                        if (existingLedger && Math.abs(Number(existingLedger.amount) - Number(m.profitShare.toFixed(2))) < 0.005) {
+                            m._ledgerStatus = existingLedger.approval_status;
+                            success = true;
+                            break;
+                        }
                         lastError = updateError;
                         retries++;
                         if (retries < MAX_RETRIES) await new Promise(r => setTimeout(r, RETRY_DELAY_MS));
@@ -754,17 +769,17 @@ async function confirmDistribution() {
                     }
 
                     // Ledger-এ সত্যিকারের অবস্থা যাচাই: সাধারণ Admin-এর এন্ট্রি pending হতে পারে।
-                    const periodKey = 'PROFIT-DIST-' + year + '-' + String(getMonthIndex(month) + 1).padStart(2, '0');
                     const { data: ledgerRow, error: ledgerCheckError } = await client
                         .from('main_ledger')
-                        .select('approval_status')
+                        .select('approval_status, amount')
                         .eq('member_id', m.member_id)
                         .eq('account', 'profit_savings')
                         .eq('source', 'profit_distribution')
                         .eq('reference_id', periodKey)
                         .maybeSingle();
 
-                    if (ledgerCheckError || !ledgerRow) {
+                    if (ledgerCheckError || !ledgerRow ||
+                        Math.abs(Number(ledgerRow.amount) - Number(m.profitShare.toFixed(2))) >= 0.005) {
                         lastError = ledgerCheckError || new Error('Ledger এন্ট্রি যাচাই করা যায়নি');
                         retries++;
                         if (retries < MAX_RETRIES) await new Promise(r => setTimeout(r, RETRY_DELAY_MS));
