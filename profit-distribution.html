@@ -741,7 +741,9 @@ async function confirmDistribution() {
                 try {
                     const { error: updateError } = await client.rpc('add_profit_balance', {
                         p_member_id: m.member_id,
-                        p_amount: m.profitShare
+                        p_amount: Number(m.profitShare.toFixed(2)),
+                        p_month: getMonthIndex(month) + 1,
+                        p_year: year
                     });
 
                     if (updateError) {
@@ -750,6 +752,25 @@ async function confirmDistribution() {
                         if (retries < MAX_RETRIES) await new Promise(r => setTimeout(r, RETRY_DELAY_MS));
                         continue;
                     }
+
+                    // Ledger-এ সত্যিকারের অবস্থা যাচাই: সাধারণ Admin-এর এন্ট্রি pending হতে পারে।
+                    const periodKey = 'PROFIT-DIST-' + year + '-' + String(getMonthIndex(month) + 1).padStart(2, '0');
+                    const { data: ledgerRow, error: ledgerCheckError } = await client
+                        .from('main_ledger')
+                        .select('approval_status')
+                        .eq('member_id', m.member_id)
+                        .eq('account', 'profit_savings')
+                        .eq('source', 'profit_distribution')
+                        .eq('reference_id', periodKey)
+                        .maybeSingle();
+
+                    if (ledgerCheckError || !ledgerRow) {
+                        lastError = ledgerCheckError || new Error('Ledger এন্ট্রি যাচাই করা যায়নি');
+                        retries++;
+                        if (retries < MAX_RETRIES) await new Promise(r => setTimeout(r, RETRY_DELAY_MS));
+                        continue;
+                    }
+                    m._ledgerStatus = ledgerRow.approval_status;
                     success = true;
                 } catch(e) {
                     lastError = e;
@@ -779,7 +800,7 @@ async function confirmDistribution() {
                     investment_profit: m.shareInvestment || 0,
                     referral_balance_profit: m.shareReferral || 0,
                     total_received: m.profitShare,
-                    status: 'completed',
+                    status: m._ledgerStatus === 'approved' ? 'completed' : 'pending',
                     distributed_at: new Date().toISOString()
                 });
             } else {
