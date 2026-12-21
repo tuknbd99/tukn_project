@@ -3097,6 +3097,12 @@ body.financial-values-hidden .privacy-sensitive-value {
   body.mobile-feature-open .mobile-more-menu { display:none !important; }
 }
 </style>
+<style>
+.member-notification-bell{position:fixed;top:14px;right:18px;z-index:1200;width:44px;height:44px;border:1px solid #d1fae5;border-radius:14px;background:#fff;color:#047857;box-shadow:0 4px 14px rgba(15,23,42,.14);display:flex;align-items:center;justify-content:center;font-size:19px;cursor:pointer}
+.member-notification-bell:active{transform:scale(.96)}
+.member-notification-bell-badge{position:absolute;top:-6px;right:-6px;min-width:19px;height:19px;padding:0 5px;border:2px solid #fff;border-radius:999px;background:#ef4444;color:#fff;font-size:10px;font-weight:800;line-height:15px;text-align:center}
+@media(min-width:769px){.member-notification-bell{right:28px;top:18px}}
+</style>
 </head>
     
     <body>
@@ -3286,6 +3292,12 @@ body.financial-values-hidden .privacy-sensitive-value {
     
     
 <main class="main-content">
+
+    <button type="button" id="memberNotificationBell" class="member-notification-bell" onclick="openMemberNotificationsFromBell()" title="নোটিফিকেশন" aria-label="নোটিফিকেশন">
+    <i class="fas fa-bell" aria-hidden="true"></i>
+    <span id="memberNotificationBellBadge" class="member-notification-bell-badge" style="display:none">0</span>
+</button>
+
 
     <!-- 🆕 HIDDEN INFO PANEL — updateUI() এর জন্য প্রয়োজনীয় এলিমেন্ট -->
     <div id="memberInfoPanel" style="display:none !important; visibility:hidden; height:0; overflow:hidden; position:absolute; left:-9999px;">
@@ -12947,6 +12959,42 @@ async function loadComplaintReplies() {
     return loadMemberSupportTickets();
 }
 
+// 🔔 সদস্যভিত্তিক নোটিফিকেশন পড়ার সময় সংরক্ষণ (এই ডিভাইসে স্থায়ী)।
+function getMemberNotificationSeenKey() {
+    const memberId = currentUser?.id || 'member';
+    return 'tukn_member_notifications_seen_' + String(memberId);
+}
+function getMemberNotificationSeenAt() {
+    try { return Number(localStorage.getItem(getMemberNotificationSeenKey())) || 0; }
+    catch (_) { return 0; }
+}
+function setMemberNotificationsRead(at = Date.now()) {
+    try { localStorage.setItem(getMemberNotificationSeenKey(), String(at)); } catch (_) {}
+    updateMemberNotificationBell(0);
+}
+function updateMemberNotificationBell(count) {
+    const badge = document.getElementById('memberNotificationBellBadge');
+    const bell = document.getElementById('memberNotificationBell');
+    if (!badge) return;
+    const unread = Math.max(0, Number(count) || 0);
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.style.display = unread > 0 ? 'block' : 'none';
+    if (bell) {
+        bell.style.color = unread > 0 ? '#dc2626' : '#047857';
+        bell.setAttribute('aria-label', unread > 0 ? unread + ' টি অপঠিত নোটিফিকেশন' : 'নোটিফিকেশন');
+    }
+}
+function openMemberNotificationsFromBell() {
+    setMemberNotificationsRead(Date.now());
+    if (typeof openMemberFeature === 'function') {
+        openMemberFeature('notices', 'memberNotificationList');
+    } else {
+        switchTab('notices');
+    }
+    setTimeout(() => { loadMemberNotifications(); }, 380);
+}
+window.openMemberNotificationsFromBell = openMemberNotificationsFromBell;
+
 async function loadMemberNotifications() {
     const container = document.getElementById('memberNotificationList');
     if (!container) return;
@@ -12959,6 +13007,17 @@ async function loadMemberNotifications() {
         (data.withdrawals || []).forEach(row => items.push({kind:'withdrawal',title:'উত্তোলন অনুমোদিত',detail:`৳ ${Number(row.amount || 0).toLocaleString('en-US')} · ${row.type || row.fund_type || 'উত্তোলন'}`,date:row.approved_at || row.requested_at,icon:'fa-money-bill-wave'}));
         (data.support_updates || []).forEach(row => items.push({kind:'support',title:'সহায়তা আবেদনের উত্তর এসেছে',detail:`${row.subject || ''} — ${row.admin_reply || ''}`,date:row.replied_at || row.updated_at,icon:'fa-reply'}));
         items.sort((a,b) => new Date(b.date || 0) - new Date(a.date || 0));
+        let seenAt = getMemberNotificationSeenAt();
+        // প্রথমবার চালু হলে পুরোনো সব নোটিফিকেশনকে নতুন বলে দেখাবেন না।
+        if (!seenAt) {
+            seenAt = Date.now();
+            try { localStorage.setItem(getMemberNotificationSeenKey(), String(seenAt)); } catch (_) {}
+        }
+        const unreadCount = items.filter(item => {
+            const itemTime = item.date ? new Date(item.date).getTime() : 0;
+            return itemTime > seenAt;
+        }).length;
+        updateMemberNotificationBell(unreadCount);
         if (!items.length) {
             container.innerHTML = '<p class="text-gray-500 text-center py-3 text-sm">এই মুহূর্তে নতুন কোনো নোটিফিকেশন নেই।</p>';
             return;
@@ -17654,6 +17713,9 @@ function togglePaymentHistory() {
 
     function openMemberFeature(tabName, targetId) {
         clearMobileFeatureFocus();
+        if (tabName === 'notices' && targetId === 'memberNotificationList') {
+            setMemberNotificationsRead(Date.now());
+        }
         switchTab(tabName);
         setTimeout(() => {
             if (targetId === 'paymentHistoryContent') {
