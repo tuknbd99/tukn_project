@@ -3058,7 +3058,7 @@ body.financial-values-hidden .privacy-sensitive-value {
   #tab-home>.home-cards-row>.main-balance-card .balance-amount{overflow:hidden}
   #tab-home>.home-cards-row>.main-balance-card .balance-label{display:block!important;margin:0!important;text-align:center!important;line-height:1.2!important}
   #tab-home>.home-cards-row>.main-balance-card .balance-label>span:first-child{display:none!important}
-  #tab-home>.home-cards-row>.main-balance-card .mobile-balance-prompt{display:block!important;font-size:12px!important;font-weight:700!important;line-height:1.25!important;color:#fff!important;text-shadow:0 1px 2px rgba(0,0,0,.4)!important;margin:0 0 1px!important;letter-spacing:0!important}
+  #tab-home>.home-cards-row>.main-balance-card .mobile-balance-prompt{display:block!important;width:fit-content!important;max-width:190px!important;margin:0 auto 2px!important;padding:4px 8px!important;border:0!important;border-radius:8px!important;background:rgba(255,255,255,.12)!important;font-size:14px!important;font-weight:700!important;line-height:1.2!important;color:#fff!important;text-shadow:0 1px 2px rgba(0,0,0,.4)!important;letter-spacing:0!important;white-space:nowrap!important}
   #tab-home>.home-cards-row>.main-balance-card .balance-amount{font-size:18px!important;font-weight:700!important;letter-spacing:0!important;line-height:1.2!important;margin:0!important;padding:0!important}
 }
 @media(max-width:380px){
@@ -3701,8 +3701,13 @@ body.financial-values-hidden .privacy-sensitive-value {
             <h1>💰 সঞ্চয় ব্যবস্থাপনা</h1>
             <p>জমা, উত্তোলন, লভ্যাংশ ও বোনাস</p>
         </div>
+        <div class="mobile-feature-backbar" aria-label="সঞ্চয় নেভিগেশন">
+            <button type="button" class="mobile-feature-back-button" onclick="goBackToPreviousMobileFeature()"><i class="fas fa-arrow-left" aria-hidden="true"></i><span>ফিরে যান</span></button>
+            <span class="mobile-feature-current-title">💰 সঞ্চয় ব্যবস্থাপনা</span>
+        </div>
         
-        <!-- ═══════════════════════════════════════════════════════════ -->
+        <div id="memberTransferActionsPanel" class="mb-5">
+<!-- ═══════════════════════════════════════════════════════════ -->
 <!-- 🆕 🔄 ইন্টারনাল ফান্ড ট্রান্সফার সেকশন                       -->
 <!-- ═══════════════════════════════════════════════════════════ -->
 <div id="memberFundTransferSection" class="bg-gradient-to-br from-blue-50 via-purple-50 to-pink-50 rounded-xl shadow-md p-4 mb-4 border-2 border-blue-200">
@@ -3758,6 +3763,7 @@ body.financial-values-hidden .privacy-sensitive-value {
         <i class="fas fa-exchange-alt"></i><span>সদস্যের সঞ্চয় ট্রান্সফার</span>
     </button>
 <!-- ═══ End ইন্টারনাল ফান্ড ট্রান্সফার সেকশন ═══ -->
+</div>
 
 
 <!-- Action Buttons -->
@@ -12961,17 +12967,30 @@ async function loadComplaintReplies() {
     return loadMemberSupportTickets();
 }
 
-// 🔔 সদস্যভিত্তিক নোটিফিকেশন পড়ার সময় সংরক্ষণ (এই ডিভাইসে স্থায়ী)।
+// 🔔 সদস্যভিত্তিক নোটিফিকেশন — item ID ভিত্তিক read state, polling ও optional sound.
+let memberNotificationItems = [];
+let memberNotificationKnownIds = null;
+let memberNotificationLoadInFlight = false;
+let memberNotificationPollTimer = null;
+let memberNotificationAudioContext = null;
+
 function getMemberNotificationSeenKey() {
     const memberId = currentUser?.id || 'member';
-    return 'tukn_member_notifications_seen_' + String(memberId);
+    return 'tukn_member_notifications_seen_ids_' + String(memberId);
 }
-function getMemberNotificationSeenAt() {
-    try { return Number(localStorage.getItem(getMemberNotificationSeenKey())) || 0; }
-    catch (_) { return 0; }
+function getMemberNotificationSeenIds() {
+    try {
+        const value = JSON.parse(localStorage.getItem(getMemberNotificationSeenKey()) || '[]');
+        return Array.isArray(value) ? value.map(String) : [];
+    } catch (_) { return []; }
 }
-function setMemberNotificationsRead(at = Date.now()) {
-    try { localStorage.setItem(getMemberNotificationSeenKey(), String(at)); } catch (_) {}
+function saveMemberNotificationSeenIds(ids) {
+    try { localStorage.setItem(getMemberNotificationSeenKey(), JSON.stringify([...new Set(ids.map(String))].slice(-500))); } catch (_) {}
+}
+function setMemberNotificationsRead() {
+    const seen = new Set(getMemberNotificationSeenIds());
+    memberNotificationItems.forEach(item => seen.add(String(item.id)));
+    saveMemberNotificationSeenIds([...seen]);
     updateMemberNotificationBell(0);
 }
 function updateMemberNotificationBell(count) {
@@ -12986,52 +13005,135 @@ function updateMemberNotificationBell(count) {
         bell.setAttribute('aria-label', unread > 0 ? unread + ' টি অপঠিত নোটিফিকেশন' : 'নোটিফিকেশন');
     }
 }
+
+function unlockMemberNotificationSound() {
+    if (memberNotificationAudioContext) {
+        if (memberNotificationAudioContext.state === 'suspended') memberNotificationAudioContext.resume().catch(() => {});
+        return;
+    }
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    try {
+        memberNotificationAudioContext = new AudioContextClass();
+        if (memberNotificationAudioContext.state === 'suspended') memberNotificationAudioContext.resume().catch(() => {});
+    } catch (error) {
+        console.warn('Notification sound is unavailable:', error);
+    }
+}
+function playMemberNotificationSound() {
+    const ctx = memberNotificationAudioContext;
+    if (!ctx || ctx.state !== 'running') return;
+    try {
+        [[880, 0], [660, 0.16]].forEach(([frequency, delay]) => {
+            const oscillator = ctx.createOscillator();
+            const gain = ctx.createGain();
+            oscillator.type = 'sine';
+            oscillator.frequency.value = frequency;
+            gain.gain.setValueAtTime(0.0001, ctx.currentTime + delay);
+            gain.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + delay + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + delay + 0.14);
+            oscillator.connect(gain);
+            gain.connect(ctx.destination);
+            oscillator.start(ctx.currentTime + delay);
+            oscillator.stop(ctx.currentTime + delay + 0.16);
+        });
+    } catch (error) {
+        console.warn('Could not play notification sound:', error);
+    }
+}
+(function setupMemberNotificationSoundUnlock() {
+    const unlock = () => {
+        unlockMemberNotificationSound();
+        document.removeEventListener('pointerdown', unlock, true);
+        document.removeEventListener('touchstart', unlock, true);
+        document.removeEventListener('keydown', unlock, true);
+    };
+    document.addEventListener('pointerdown', unlock, true);
+    document.addEventListener('touchstart', unlock, true);
+    document.addEventListener('keydown', unlock, true);
+})();
+
 function openMemberNotificationsFromBell() {
-    setMemberNotificationsRead(Date.now());
     if (typeof openMemberFeature === 'function') {
         openMemberFeature('notices', 'memberNotificationList');
     } else {
         switchTab('notices');
+        setTimeout(async () => {
+            await loadMemberNotifications();
+            setMemberNotificationsRead();
+        }, 250);
     }
-    setTimeout(() => { loadMemberNotifications(); }, 380);
 }
 window.openMemberNotificationsFromBell = openMemberNotificationsFromBell;
 
 async function loadMemberNotifications() {
+    if (memberNotificationLoadInFlight) return;
     const container = document.getElementById('memberNotificationList');
     if (!container) return;
-    container.innerHTML = '<p class="text-gray-500 text-center py-3 text-sm">নোটিফিকেশন লোড হচ্ছে...</p>';
+    memberNotificationLoadInFlight = true;
     try {
         const data = await callMemberSession('member-notifications');
         const items = [];
-        (data.notices || []).forEach(row => items.push({kind:'notice',title:row.title || 'নতুন নোটিশ',detail:row.message || '',date:row.created_at,icon:'fa-bullhorn'}));
-        (data.payments || []).forEach(row => items.push({kind:'payment',title:'সঞ্চয় জমা অনুমোদিত',detail:`৳ ${Number(row.amount || 0).toLocaleString('en-US')} · ${[row.month,row.year].filter(Boolean).join(' ')}`,date:row.approved_at || row.submitted_at,icon:'fa-check-circle'}));
-        (data.withdrawals || []).forEach(row => items.push({kind:'withdrawal',title:'উত্তোলন অনুমোদিত',detail:`৳ ${Number(row.amount || 0).toLocaleString('en-US')} · ${row.type || row.fund_type || 'উত্তোলন'}`,date:row.approved_at || row.requested_at,icon:'fa-money-bill-wave'}));
-        (data.support_updates || []).forEach(row => items.push({kind:'support',title:'সহায়তা আবেদনের উত্তর এসেছে',detail:`${row.subject || ''} — ${row.admin_reply || ''}`,date:row.replied_at || row.updated_at,icon:'fa-reply'}));
+        (data.notices || []).forEach(row => items.push({id:'notice:' + row.id,kind:'notice',title:row.title || 'নতুন নোটিশ',detail:row.message || '',date:row.created_at,icon:'fa-bullhorn'}));
+        (data.payments || []).forEach(row => items.push({id:'payment:' + row.id,kind:'payment',title:'সঞ্চয় জমা অনুমোদিত',detail:`৳ ${Number(row.amount || 0).toLocaleString('en-US')} · ${[row.month,row.year].filter(Boolean).join(' ')}`,date:row.approved_at || row.submitted_at,icon:'fa-check-circle'}));
+        (data.withdrawals || []).forEach(row => items.push({id:'withdrawal:' + row.id,kind:'withdrawal',title:'উত্তোলন অনুমোদিত',detail:`৳ ${Number(row.amount || 0).toLocaleString('en-US')} · ${row.type || row.fund_type || 'উত্তোলন'}`,date:row.approved_at || row.requested_at,icon:'fa-money-bill-wave'}));
+        (data.support_updates || []).forEach(row => items.push({id:'support:' + row.id,kind:'support',title:'এডমিনের উত্তর এসেছে',detail:`${row.subject || ''} — ${row.admin_reply || ''}`,date:row.replied_at || row.updated_at || row.created_at,icon:'fa-reply'}));
         items.sort((a,b) => new Date(b.date || 0) - new Date(a.date || 0));
-        let seenAt = getMemberNotificationSeenAt();
-        // প্রথমবার চালু হলে পুরোনো সব নোটিফিকেশনকে নতুন বলে দেখাবেন না।
-        if (!seenAt) {
-            seenAt = Date.now();
-            try { localStorage.setItem(getMemberNotificationSeenKey(), String(seenAt)); } catch (_) {}
+        memberNotificationItems = items;
+
+        let seenIds = getMemberNotificationSeenIds();
+        const initializedKey = getMemberNotificationSeenKey() + '_initialized';
+        let initialized = false;
+        try { initialized = localStorage.getItem(initializedKey) === '1'; } catch (_) {}
+        // প্রথমবার পুরোনো সাধারণ নোটিফিকেশনকে অপঠিত না দেখিয়ে, এডমিনের উত্তরগুলো অবশ্যই দেখান।
+        if (!initialized) {
+            seenIds = [...new Set([...seenIds, ...items.filter(item => item.kind !== 'support').map(item => item.id)])];
+            saveMemberNotificationSeenIds(seenIds);
+            try { localStorage.setItem(initializedKey, '1'); } catch (_) {}
         }
-        const unreadCount = items.filter(item => {
-            const itemTime = item.date ? new Date(item.date).getTime() : 0;
-            return itemTime > seenAt;
-        }).length;
-        updateMemberNotificationBell(unreadCount);
+        const seenSet = new Set(seenIds);
+        const unreadItems = items.filter(item => !seenSet.has(String(item.id)));
+        updateMemberNotificationBell(unreadItems.length);
+
+        // প্রথমবারের snapshot-এ শব্দ নয়; পরবর্তী polling-এ নতুন আইটেম এলে ছোট সাউন্ড।
+        const currentIds = new Set(items.map(item => String(item.id)));
+        if (memberNotificationKnownIds !== null) {
+            const newlyArrived = items.filter(item => !memberNotificationKnownIds.has(String(item.id)) && !seenSet.has(String(item.id)));
+            if (newlyArrived.length) playMemberNotificationSound();
+        }
+        memberNotificationKnownIds = currentIds;
+
         if (!items.length) {
-            container.innerHTML = '<p class="text-gray-500 text-center py-3 text-sm">এই মুহূর্তে নতুন কোনো নোটিফিকেশন নেই।</p>';
+            if (container) container.innerHTML = '<p class="text-gray-500 text-center py-3 text-sm">এই মুহূর্তে নতুন কোনো নোটিফিকেশন নেই।</p>';
             return;
         }
-        container.innerHTML = items.slice(0,30).map(item => `<article class="flex gap-3 border-b last:border-0 py-2"><i class="fas ${item.icon} text-emerald-600 mt-1"></i><div class="min-w-0 flex-1"><p class="text-sm font-semibold text-gray-800">${escapeMemberSupportHtml(item.title)}</p><p class="text-xs text-gray-600 whitespace-pre-wrap mt-1">${escapeMemberSupportHtml(item.detail)}</p><p class="text-[11px] text-gray-400 mt-1">${item.date ? formatDateTimeBD(item.date) : ''}</p></div></article>`).join('');
+        container.innerHTML = items.slice(0,30).map(item => {
+            const isUnread = !seenSet.has(String(item.id));
+            return `<article class="flex gap-3 border-b last:border-0 py-3 ${isUnread ? 'bg-rose-50/60' : ''}"><i class="fas ${item.icon} ${isUnread ? 'text-rose-600' : 'text-emerald-600'} mt-1"></i><div class="min-w-0 flex-1"><div class="flex flex-wrap items-center gap-2"><p class="text-sm font-semibold text-gray-800">${escapeMemberSupportHtml(item.title)}</p>${isUnread ? '<span class="text-[10px] rounded-full bg-rose-100 text-rose-700 px-2 py-0.5">নতুন</span>' : ''}</div><p class="text-xs text-gray-600 whitespace-pre-wrap break-words mt-1">${escapeMemberSupportHtml(item.detail)}</p><p class="text-[11px] text-gray-400 mt-1">${item.date ? formatDateTimeBD(item.date) : ''}</p></div></article>`;
+        }).join('');
     } catch (error) {
-        container.innerHTML = '<p class="text-red-600 text-center py-3 text-sm">' + escapeMemberSupportHtml(error.message || 'নোটিফিকেশন লোড করা যায়নি') + '</p>';
+        if (container) container.innerHTML = '<p class="text-red-600 text-center py-3 text-sm">' + escapeMemberSupportHtml(error.message || 'নোটিফিকেশন লোড করা যায়নি') + '</p>';
+    } finally {
+        memberNotificationLoadInFlight = false;
     }
 }
 
+function startMemberNotificationPolling() {
+    if (memberNotificationPollTimer) clearInterval(memberNotificationPollTimer);
+    memberNotificationPollTimer = setInterval(() => {
+        if (!document.hidden) loadMemberNotifications();
+    }, 20000);
+}
 document.addEventListener('DOMContentLoaded', () => {
-    setTimeout(() => { loadMemberNotifications(); loadMemberSupportTickets(); }, 1300);
+    setTimeout(() => {
+        loadMemberNotifications();
+        loadMemberSupportTickets();
+        startMemberNotificationPolling();
+    }, 1300);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) loadMemberNotifications();
+    });
+    window.addEventListener('focus', () => loadMemberNotifications());
 });
 const previousMemberTabSwitch = window.switchTab;
 if (typeof previousMemberTabSwitch === 'function') {
@@ -17678,7 +17780,7 @@ function togglePaymentHistory() {
             setTimeout(() => { if (typeof openWithdrawModal === 'function') openWithdrawModal('capital'); }, 120);
         } else if (action === 'transfer') {
             setTimeout(() => {
-                const transferPanel = isolateMobileFeaturePanel(tabName, 'memberFundTransferSection');
+                const transferPanel = isolateMobileFeaturePanel(tabName, 'memberTransferActionsPanel');
                 const transferTarget = transferPanel || document.getElementById('memberFundTransferSection');
                 if (transferTarget) transferTarget.scrollIntoView({behavior:'smooth',block:'start'});
             }, 180);
@@ -17715,11 +17817,12 @@ function togglePaymentHistory() {
 
     function openMemberFeature(tabName, targetId) {
         clearMobileFeatureFocus();
-        if (tabName === 'notices' && targetId === 'memberNotificationList') {
-            setMemberNotificationsRead(Date.now());
-        }
         switchTab(tabName);
-        setTimeout(() => {
+        setTimeout(async () => {
+            if (tabName === 'notices' && targetId === 'memberNotificationList') {
+                await loadMemberNotifications();
+                setMemberNotificationsRead();
+            }
             if (targetId === 'paymentHistoryContent') {
                 const paymentContent = document.getElementById(targetId);
                 if (paymentContent && paymentContent.classList.contains('hidden')) {
