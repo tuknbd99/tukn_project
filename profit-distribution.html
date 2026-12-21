@@ -724,7 +724,6 @@ async function confirmDistribution() {
         // ৪. প্রতিটি সদস্যের আপডেট
         console.log('🔄 বিতরণ শুরু...');
         let successCount = 0, updateFailCount = 0;
-        const historyEntries = [];
         const failedMembers = [];
 
         const MAX_RETRIES = 3;
@@ -739,11 +738,28 @@ async function confirmDistribution() {
 
             while (!success && retries < MAX_RETRIES) {
                 try {
-                    const { error: updateError } = await client.rpc('add_profit_balance', {
+                    const { error: updateError } = await client.rpc('add_profit_balance_with_history', {
                         p_member_id: m.member_id,
                         p_amount: Number(m.profitShare.toFixed(2)),
                         p_month: getMonthIndex(month) + 1,
-                        p_year: year
+                        p_year: year,
+                        p_distribution_id: distributionId,
+                        p_history: {
+                            month: month,
+                            total_profit: totalProfit,
+                            welfare_percent: welfarePercent,
+                            welfare_amount: previewData.welfareAmount,
+                            per_taka_profit: previewData.perTakaProfit,
+                            savings_amount: m.totalSavings || 0,
+                            referral_bonus: 0,
+                            savings_profit_balance: m.profitSavings || 0,
+                            referral_profit_balance: m.profitReferral || 0,
+                            savings_profit: m.shareSavings || 0,
+                            referral_bonus_profit: 0,
+                            savings_balance_profit: m.shareSavings || 0,
+                            investment_profit: m.shareInvestment || 0,
+                            referral_balance_profit: m.shareReferral || 0
+                        }
                     });
 
                     const periodKey = 'PROFIT-DIST-' + year + '-' + String(getMonthIndex(month) + 1).padStart(2, '0');
@@ -796,28 +812,7 @@ async function confirmDistribution() {
 
             if (success) {
                 successCount++;
-                historyEntries.push({
-                    distribution_id: distributionId,
-                    member_id: m.member_id,
-                    member_name: m.full_name,
-                    month: month, year: year,
-                    total_profit: totalProfit,
-                    welfare_percent: welfarePercent,
-                    welfare_amount: previewData.welfareAmount,
-                    per_taka_profit: previewData.perTakaProfit,
-                    savings_amount: m.totalSavings || 0,
-                    referral_bonus: 0,
-                    savings_profit_balance: m.profitSavings || 0,
-                    referral_profit_balance: m.profitReferral || 0,
-                    savings_profit: m.shareSavings || 0,
-                    referral_bonus_profit: 0,
-                    savings_balance_profit: m.shareSavings || 0,
-                    investment_profit: m.shareInvestment || 0,
-                    referral_balance_profit: m.shareReferral || 0,
-                    total_received: m.profitShare,
-                    status: m._ledgerStatus === 'approved' ? 'completed' : 'pending',
-                    distributed_at: new Date().toISOString()
-                });
+                // Ledger এবং সদস্যভিত্তিক ইতিহাস একই DB transaction-এ লেখা হয়েছে।
             } else {
                 updateFailCount++;
                 failedMembers.push({ member_id: m.member_id, name: m.full_name, reason: lastError?.message, amount: m.profitShare });
@@ -829,16 +824,7 @@ async function confirmDistribution() {
             await new Promise(r => setTimeout(r, BETWEEN_DELAY));
         }
 
-        // ৫. History insert
-        if (historyEntries.length > 0) {
-            const { error: hErr } = await client.from('profit_distribution_history').insert(historyEntries);
-            if (hErr) {
-                if (hErr.code === '23505') console.warn('⚠️ কিছু entry duplicate');
-                else console.error('❌ History insert:', hErr);
-            } else {
-                console.log(`✅ ${historyEntries.length} history entries`);
-            }
-        }
+        // ৫. History প্রতিটি সদস্যের Ledger entry-র সাথেই atomicভাবে সংরক্ষিত হয়েছে।
 
         // ৬. সফল মেসেজ
         let successMsg = `✅ ${successCount} জন সদস্যকে লভ্যাংশ দেওয়া হয়েছে!`;
