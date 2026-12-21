@@ -4165,6 +4165,25 @@ body.financial-values-hidden .privacy-sensitive-value {
         </div>
 
         <!-- Current financial position: withdrawal is added back to show gross, then subtracted for net. -->
+        <section class="bg-white rounded-xl border border-emerald-100 shadow-sm p-3 mb-4" aria-label="সঞ্চয় লক্ষ্যমাত্রা">
+            <div class="flex items-center justify-between gap-2 mb-2">
+                <h3 class="font-bold text-emerald-800 text-sm"><i class="fas fa-bullseye mr-2"></i>আমার সঞ্চয় লক্ষ্যমাত্রা</h3>
+                <span class="text-[11px] text-gray-500">এই ডিভাইসে সংরক্ষিত</span>
+            </div>
+            <div class="flex flex-wrap items-end gap-2">
+                <label class="text-xs text-gray-600 flex-1 min-w-[150px]">লক্ষ্যমাত্রা (টাকা)
+                    <input id="memberSavingsGoalInput" type="number" min="1" step="1" inputmode="decimal" placeholder="যেমন ২০০০০" class="mt-1 w-full border rounded-lg px-3 py-2 text-sm">
+                </label>
+                <button type="button" onclick="saveMemberSavingsGoal()" class="bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg px-4 py-2 text-sm font-semibold">লক্ষ্য সংরক্ষণ</button>
+                <button type="button" onclick="clearMemberSavingsGoal()" class="border border-gray-300 text-gray-600 rounded-lg px-3 py-2 text-sm">মুছুন</button>
+            </div>
+            <div class="mt-3">
+                <div class="flex justify-between text-xs text-gray-600 mb-1"><span>বর্তমান সঞ্চয়: <strong id="memberSavingsGoalCurrent">৳ ০.০০</strong></span><strong id="memberSavingsGoalPercent">লক্ষ্য নির্ধারণ করুন</strong></div>
+                <div class="h-2 rounded-full bg-gray-100 overflow-hidden"><div id="memberSavingsGoalProgress" class="h-full rounded-full bg-emerald-500" style="width:0%"></div></div>
+            </div>
+            <p class="text-[11px] text-gray-500 mt-2">এটি ব্যক্তিগত পরিকল্পনার সুবিধা; আপনার মূল সঞ্চয় বা লেজার হিসাব পরিবর্তন করে না।</p>
+        </section>
+
         <section class="bg-white rounded-xl border border-emerald-100 shadow-sm p-3 mb-4" aria-label="সমন্বিত আর্থিক হিসাব">
             <div class="flex items-center justify-between gap-2 mb-3">
                 <h3 class="font-bold text-emerald-800 text-sm"><i class="fas fa-calculator mr-2"></i>সমন্বিত আর্থিক হিসাব</h3>
@@ -4221,6 +4240,8 @@ body.financial-values-hidden .privacy-sensitive-value {
             class="text-xs px-3 py-1.5 bg-pink-50 text-pink-700 border border-pink-200 rounded-lg hover:bg-pink-100 transition">
         📅 সব লেনদেন
     </button>
+    <button onclick="setStatementMonth(0)" class="text-xs px-3 py-1.5 bg-teal-50 text-teal-700 border border-teal-200 rounded-lg hover:bg-teal-100 transition">চলতি মাস</button>
+    <button onclick="setStatementMonth(-1)" class="text-xs px-3 py-1.5 bg-gray-50 text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-100 transition">গত মাস</button>
 </div>
             
             <div class="flex flex-wrap items-end gap-3 mb-4 no-print">
@@ -4376,7 +4397,7 @@ body.financial-values-hidden .privacy-sensitive-value {
         <div id="profileUpdateStatus" class="text-sm mb-4"></div>
 
         <!-- Digital ID Card Section -->
-        <div class="bg-gradient-to-br from-emerald-50 to-blue-50 rounded-xl shadow-md p-4 mb-6">
+        <div id="memberDigitalIdCard" class="bg-gradient-to-br from-emerald-50 to-blue-50 rounded-xl shadow-md p-4 mb-6">
             <h3 class="font-bold text-lg text-emerald-700">
                 <i class="fas fa-id-card mr-2"></i>ডিজিটাল আইডি কার্ড
             </h3>
@@ -5456,6 +5477,7 @@ async function updateTotalFundCard() {
         if (!member) throw new Error('সদস্যের আর্থিক তথ্য পাওয়া যায়নি');
 
         const savings = Number(member.balance) || 0;
+        renderMemberSavingsGoal(savings);
         const savingsProfit = Number(member.profit_balance_savings) || 0;
         const investmentProfit = Number(member.profit_balance_investment) || 0;
         const referralProfit = Number(member.profit_balance_referral) || 0;
@@ -6908,6 +6930,8 @@ async function updateUI() {
         // ✅ আইডি কার্ড
         safeSetText('cardName', currentUser.name);
         safeSetText('cardId', currentUser.id);
+        const idQr = document.getElementById('qrCode');
+        if (idQr && currentUser.id) idQr.src = 'https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=' + encodeURIComponent(currentUser.id);
         
         console.log('✅ গ্রিটিং ও বেসিক তথ্য লোড সম্পূর্ণ');
     } catch(e) {
@@ -14643,8 +14667,30 @@ console.log('✅ INTERNAL FUND TRANSFER SYSTEM loaded (clean version)!');
 // ============================================================
 // Other Functions
 // ============================================================
-function downloadIDCard() { showToast('পিডিএফ ডাউনলোড শুরু হচ্ছে...','info'); }
-function shareIDCard() { showToast('শেয়ার করার অপশন আসছে...','info'); }
+function downloadIDCard() {
+    const card = document.getElementById('memberDigitalIdCard');
+    if (!card) return showToast('আইডি কার্ড পাওয়া যায়নি', 'error');
+    const cardContent = card.cloneNode(true);
+    cardContent.querySelectorAll('button').forEach(button => button.remove());
+    const win = window.open('', '_blank', 'width=760,height=620');
+    if (!win) return showToast('পপ-আপ ব্লক হয়েছে। পপ-আপ অনুমোদন করে আবার চেষ্টা করুন।', 'error');
+    win.document.write(`<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TUKNBD Digital ID</title><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap" rel="stylesheet"><style>*{box-sizing:border-box}body{font-family:'Noto Sans Bengali',sans-serif;padding:24px;color:#064e3b}.id-print{max-width:620px;margin:0 auto;border:2px solid #059669;border-radius:16px;padding:18px;background:#f0fdf4}.id-print img{object-fit:cover}h3{font-size:20px;margin:0 0 14px}.id-print .shadow-md,.id-print .shadow-lg{box-shadow:none!important}.id-print button{display:none!important}@media print{body{padding:0}.id-print{break-inside:avoid}}</style></head><body><div class="id-print">${cardContent.innerHTML}</div><script>window.onload=()=>setTimeout(()=>window.print(),350)<\/script></body></html>`);
+    win.document.close();
+}
+async function shareIDCard() {
+    const name = currentUser?.name || 'TUKNBD সদস্য';
+    const memberId = currentUser?.id || '';
+    const shareData = { title: 'TUKNBD ডিজিটাল সদস্য পরিচয়পত্র', text: `ত্বলাবা-উলামা কল্যাণ নেটওয়ার্ক বাংলাদেশ\\nনাম: ${name}\\nসদস্য আইডি: ${memberId}` };
+    try {
+        if (navigator.share) await navigator.share(shareData);
+        else if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(shareData.text);
+            showToast('সদস্য পরিচয় তথ্য কপি হয়েছে', 'success');
+        } else showToast('এই ডিভাইসে শেয়ার সুবিধা পাওয়া যাচ্ছে না', 'info');
+    } catch (error) {
+        if (error?.name !== 'AbortError') showToast('শেয়ার করা যায়নি', 'error');
+    }
+}
 function showChangePasswordModal() { document.getElementById('passwordChangeModal').classList.remove('hidden'); document.getElementById('passwordChangeModal').classList.add('flex'); }
 function closePasswordModal() { document.getElementById('passwordChangeModal').classList.add('hidden'); document.getElementById('passwordChangeModal').classList.remove('flex'); }
 function processChangePassword() { showToast('পাসওয়ার্ড পরিবর্তন করা হয়েছে!', 'success'); closePasswordModal(); }
@@ -14660,6 +14706,58 @@ function setDefaultDates() {
     document.getElementById('toDate').value = today.toISOString().split('T')[0];
 }
 
+
+// ব্যক্তিগত সঞ্চয় লক্ষ্য — শুধু বর্তমান ডিভাইসের localStorage-এ থাকে।
+function getMemberSavingsGoalKey() {
+    return currentUser?.id ? 'tukn_member_savings_goal_' + currentUser.id : null;
+}
+function renderMemberSavingsGoal(currentSavings) {
+    const key = getMemberSavingsGoalKey();
+    const input = document.getElementById('memberSavingsGoalInput');
+    const currentEl = document.getElementById('memberSavingsGoalCurrent');
+    const percentEl = document.getElementById('memberSavingsGoalPercent');
+    const bar = document.getElementById('memberSavingsGoalProgress');
+    if (!key || !currentEl || !percentEl || !bar) return;
+    const amount = Math.max(0, Number(currentSavings) || 0);
+    let target = 0;
+    try { target = Number(localStorage.getItem(key)) || 0; } catch (_) {}
+    if (input && document.activeElement !== input) input.value = target || '';
+    currentEl.textContent = '৳ ' + amount.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+    const percent = target > 0 ? Math.min(100, amount / target * 100) : 0;
+    percentEl.textContent = target > 0 ? percent.toFixed(1) + '% সম্পন্ন' : 'লক্ষ্য নির্ধারণ করুন';
+    bar.style.width = percent + '%';
+    bar.setAttribute('aria-valuenow', String(Math.round(percent)));
+}
+function saveMemberSavingsGoal() {
+    const key = getMemberSavingsGoalKey();
+    const input = document.getElementById('memberSavingsGoalInput');
+    const target = Number(input?.value);
+    if (!key || !Number.isFinite(target) || target <= 0) return showToast('সঠিক সঞ্চয় লক্ষ্যমাত্রা লিখুন', 'error');
+    try { localStorage.setItem(key, String(target)); } catch (_) { return showToast('লক্ষ্য সংরক্ষণ করা যায়নি', 'error'); }
+    const current = Number(String(document.getElementById('accountSavingsValue')?.textContent || '').replace(/[^0-9.]/g, '')) || 0;
+    renderMemberSavingsGoal(current);
+    showToast('সঞ্চয় লক্ষ্যমাত্রা সংরক্ষিত হয়েছে', 'success');
+}
+function clearMemberSavingsGoal() {
+    const key = getMemberSavingsGoalKey();
+    if (!key) return;
+    try { localStorage.removeItem(key); } catch (_) {}
+    renderMemberSavingsGoal(Number(String(document.getElementById('accountSavingsValue')?.textContent || '').replace(/[^0-9.]/g, '')) || 0);
+    showToast('সঞ্চয় লক্ষ্যমাত্রা মুছে ফেলা হয়েছে', 'success');
+}
+
+function setStatementMonth(offset = 0) {
+    const now = getCurrentBangladeshTime();
+    const start = new Date(now.getFullYear(), now.getMonth() + Number(offset || 0), 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + Number(offset || 0) + 1, 0);
+    const toInputDate = date => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+    const fromInput = document.getElementById('fromDate');
+    const toInput = document.getElementById('toDate');
+    if (!fromInput || !toInput) return;
+    fromInput.value = toInputDate(start);
+    toInput.value = toInputDate(end);
+    generateStatement();
+}
 function resetStatementDates() {
     setDefaultDates();
     generateStatement();
