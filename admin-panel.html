@@ -19045,9 +19045,60 @@ async function resetAdminPassword(adminId, adminName) {
         document.getElementById('careerDescription').innerHTML = `<p class="text-gray-700">${career.description}</p>`;
     }
 
-    function loadComplaints() {
-        document.getElementById('complaintsList').innerHTML = '<div class="text-center text-gray-500 py-4">কোনো অভিযোগ নেই</div>';
+    function escapeSupportTicketHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
     }
+
+    async function loadComplaints() {
+        const container = document.getElementById('complaintsList');
+        if (!container) return;
+        container.innerHTML = '<div class="text-center text-gray-500 py-4">সহায়তা আবেদন লোড হচ্ছে...</div>';
+        const client = initSupabaseClient();
+        if (!client) {
+            container.innerHTML = '<div class="text-center text-red-600 py-4">Supabase সংযোগ পাওয়া যায়নি</div>';
+            return;
+        }
+        try {
+            const { data, error } = await client.from('member_support_tickets')
+                .select('id,member_id,member_name,mobile,category,subject,message,status,admin_reply,created_at')
+                .order('created_at', { ascending: false }).limit(200);
+            if (error) throw error;
+            const tickets = data || [];
+            if (!tickets.length) {
+                container.innerHTML = '<div class="text-center text-gray-500 py-6">এখনো কোনো সদস্য সহায়তা আবেদন জমা দেননি</div>';
+                return;
+            }
+            const statusLabels = {pending:'বিচারাধীন',in_progress:'কাজ চলছে',answered:'উত্তর দেওয়া হয়েছে',closed:'বন্ধ'};
+            container.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-sm border-collapse"><thead><tr class="bg-gray-50"><th class="p-2 border text-left">তারিখ / সদস্য</th><th class="p-2 border text-left">আবেদন</th><th class="p-2 border text-left">এডমিনের উত্তর</th><th class="p-2 border text-left">স্ট্যাটাস</th></tr></thead><tbody>${tickets.map(ticket => `<tr class="border-b align-top"><td class="p-2 border whitespace-nowrap"><strong>${escapeSupportTicketHtml(ticket.member_name)}</strong><br><span class="text-xs text-gray-500">${escapeSupportTicketHtml(ticket.member_id)}</span><br><span class="text-xs text-gray-500">${escapeSupportTicketHtml(ticket.mobile || '')}</span><br><span class="text-xs text-gray-400">${ticket.created_at ? new Date(ticket.created_at).toLocaleString('bn-BD') : '-'}</span></td><td class="p-2 border min-w-[220px]"><span class="text-xs text-emerald-700">${escapeSupportTicketHtml(ticket.category)}</span><p class="font-semibold mt-1">${escapeSupportTicketHtml(ticket.subject)}</p><p class="whitespace-pre-wrap mt-1">${escapeSupportTicketHtml(ticket.message)}</p></td><td class="p-2 border min-w-[260px]"><textarea id="supportTicketReply-${ticket.id}" rows="3" maxlength="3000" class="w-full border rounded-lg p-2 text-sm" placeholder="সদস্যকে উত্তর লিখুন">${escapeSupportTicketHtml(ticket.admin_reply || '')}</textarea><button type="button" onclick="saveSupportTicketReply(${Number(ticket.id)})" class="btn btn-success text-xs px-3 py-2 mt-2">উত্তর সংরক্ষণ</button></td><td class="p-2 border whitespace-nowrap"><span class="text-xs font-semibold">${statusLabels[ticket.status] || 'বিচারাধীন'}</span></td></tr>`).join('')}</tbody></table></div>`;
+        } catch (error) {
+            console.error('Member support ticket load failed:', error);
+            container.innerHTML = '<div class="text-center text-red-600 py-4">সহায়তা আবেদন লোড করা যায়নি। Migration প্রয়োগ ও এডমিন অনুমতি যাচাই করুন।</div>';
+        }
+    }
+
+    async function saveSupportTicketReply(ticketId) {
+        const input = document.getElementById('supportTicketReply-' + ticketId);
+        const reply = input?.value.trim() || '';
+        if (!Number.isInteger(Number(ticketId)) || !reply) {
+            alert('সদস্যের জন্য উত্তর লিখুন।');
+            return;
+        }
+        const client = initSupabaseClient();
+        if (!client) return alert('Supabase সংযোগ পাওয়া যায়নি');
+        try {
+            const now = new Date().toISOString();
+            const { error } = await client.from('member_support_tickets')
+                .update({ admin_reply: reply.slice(0, 3000), status: 'answered', replied_at: now, updated_at: now })
+                .eq('id', Number(ticketId));
+            if (error) throw error;
+            if (typeof showToast === 'function') showToast('সদস্যকে উত্তর পাঠানো হয়েছে', 'success');
+            await loadComplaints();
+        } catch (error) {
+            console.error('Support ticket reply failed:', error);
+            alert('উত্তর সংরক্ষণ করা যায়নি। এডমিন অনুমতি যাচাই করুন।');
+        }
+    }
+    window.saveSupportTicketReply = saveSupportTicketReply;
 
     function loadWelfareSettings() {
         const settings = JSON.parse(localStorage.getItem('welfare_settings') || '{"profitPercent":10,"lateFeePercent":50}');
