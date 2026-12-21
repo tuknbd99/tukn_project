@@ -19130,19 +19130,56 @@ async function resetAdminPassword(adminId, adminName) {
         }
         try {
             const { data, error } = await client.from('member_support_tickets')
-                .select('id,member_id,member_name,mobile,category,subject,message,status,admin_reply,created_at')
+                .select('id,member_id,member_name,mobile,category,subject,message,status,admin_reply,created_at,replied_at,updated_at')
                 .order('created_at', { ascending: false }).limit(200);
             if (error) throw error;
             const tickets = data || [];
+            adminSupportUnreadCount = tickets.filter(ticket => ticket.status === 'pending').length;
+            updateAdminNotificationBell();
             if (!tickets.length) {
-                container.innerHTML = '<div class="text-center text-gray-500 py-6">এখনো কোনো সদস্য সহায়তা আবেদন জমা দেননি</div>';
+                container.innerHTML = '<div class="text-center text-gray-500 py-8">এখনো কোনো সদস্য সহায়তা আবেদন জমা দেননি</div>';
                 return;
             }
-            const statusLabels = {pending:'বিচারাধীন',in_progress:'কাজ চলছে',answered:'উত্তর দেওয়া হয়েছে',closed:'বন্ধ'};
-            container.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-sm border-collapse"><thead><tr class="bg-gray-50"><th class="p-2 border text-left">তারিখ / সদস্য</th><th class="p-2 border text-left">আবেদন</th><th class="p-2 border text-left">এডমিনের উত্তর</th><th class="p-2 border text-left">স্ট্যাটাস</th></tr></thead><tbody>${tickets.map(ticket => `<tr class="border-b align-top"><td class="p-2 border whitespace-nowrap"><strong>${escapeSupportTicketHtml(ticket.member_name)}</strong><br><span class="text-xs text-gray-500">${escapeSupportTicketHtml(ticket.member_id)}</span><br><span class="text-xs text-gray-500">${escapeSupportTicketHtml(ticket.mobile || '')}</span><br><span class="text-xs text-gray-400">${ticket.created_at ? new Date(ticket.created_at).toLocaleString('bn-BD') : '-'}</span></td><td class="p-2 border min-w-[220px]"><span class="text-xs text-emerald-700">${escapeSupportTicketHtml(ticket.category)}</span><p class="font-semibold mt-1">${escapeSupportTicketHtml(ticket.subject)}</p><p class="whitespace-pre-wrap mt-1">${escapeSupportTicketHtml(ticket.message)}</p></td><td class="p-2 border min-w-[260px]"><textarea id="supportTicketReply-${ticket.id}" rows="3" maxlength="3000" class="w-full border rounded-lg p-2 text-sm" placeholder="সদস্যকে উত্তর লিখুন">${escapeSupportTicketHtml(ticket.admin_reply || '')}</textarea><button type="button" onclick="saveSupportTicketReply(${Number(ticket.id)})" class="btn btn-success text-xs px-3 py-2 mt-2">উত্তর সংরক্ষণ</button></td><td class="p-2 border whitespace-nowrap"><span class="text-xs font-semibold">${statusLabels[ticket.status] || 'বিচারাধীন'}</span></td></tr>`).join('')}</tbody></table></div>`;
+            const statusLabels = {pending:'নতুন / বিচারাধীন',in_progress:'কাজ চলছে',answered:'উত্তর দেওয়া হয়েছে',closed:'সম্পন্ন'};
+            container.innerHTML = `<div class="grid grid-cols-1 xl:grid-cols-2 gap-4">${tickets.map(ticket => {
+                const ticketId = Number(ticket.id);
+                const isClosed = ticket.status === 'closed';
+                const statusColor = isClosed ? 'bg-emerald-100 text-emerald-800' : ticket.status === 'answered' ? 'bg-blue-100 text-blue-800' : ticket.status === 'in_progress' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700';
+                return `
+                <article class="min-w-0 rounded-xl border border-gray-200 bg-white shadow-sm p-3 sm:p-4">
+                    <div class="flex flex-wrap items-start justify-between gap-2 border-b border-gray-100 pb-3">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="text-xs font-semibold text-emerald-700">${escapeSupportTicketHtml(ticket.category || 'সহায়তা')}</span>
+                                <span class="text-[11px] text-gray-400">#${ticketId}</span>
+                            </div>
+                            <h4 class="mt-1 text-base font-bold text-gray-900 break-words">${escapeSupportTicketHtml(ticket.subject)}</h4>
+                        </div>
+                        <span class="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${statusColor}">${statusLabels[ticket.status] || 'বিচারাধীন'}</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 py-3 text-xs text-gray-500">
+                        <p><strong class="text-gray-700">${escapeSupportTicketHtml(ticket.member_name || 'সদস্য')}</strong> · ${escapeSupportTicketHtml(ticket.member_id || '')}</p>
+                        <p>${escapeSupportTicketHtml(ticket.mobile || '')}</p>
+                        <p class="sm:col-span-2">${ticket.created_at ? new Date(ticket.created_at).toLocaleString('bn-BD') : '-'}</p>
+                    </div>
+                    <div class="rounded-lg bg-gray-50 border border-gray-100 p-3">
+                        <p class="text-xs font-bold text-gray-600 mb-1">সদস্যের বার্তা</p>
+                        <p class="text-sm leading-6 text-gray-800 whitespace-pre-wrap break-words">${escapeSupportTicketHtml(ticket.message)}</p>
+                    </div>
+                    <div class="mt-3">
+                        <label for="supportTicketReply-${ticketId}" class="block text-xs font-bold text-gray-700 mb-1">এডমিনের উত্তর</label>
+                        <textarea id="supportTicketReply-${ticketId}" rows="4" maxlength="3000" class="w-full min-w-0 border border-gray-300 rounded-lg p-3 text-sm leading-6 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500" placeholder="সদস্যকে উত্তর লিখুন...">${escapeSupportTicketHtml(ticket.admin_reply || '')}</textarea>
+                        <div class="flex flex-wrap items-center gap-2 mt-2">
+                            <button type="button" onclick="saveSupportTicketReply(${ticketId})" class="btn btn-success text-xs px-4 py-2"><i class="fas fa-paper-plane mr-1"></i>উত্তর সংরক্ষণ</button>
+                            ${ticket.admin_reply && !isClosed ? `<button type="button" onclick="completeSupportTicket(${ticketId})" class="btn btn-info text-xs px-4 py-2"><i class="fas fa-check-double mr-1"></i>সম্পন্ন</button>` : ''}
+                            ${isClosed ? '<span class="text-xs font-semibold text-emerald-700"><i class="fas fa-check-circle mr-1"></i>কাজ সম্পন্ন</span>' : ''}
+                        </div>
+                    </div>
+                </article>`;
+            }).join('')}</div>`;
         } catch (error) {
             console.error('Member support ticket load failed:', error);
-            container.innerHTML = '<div class="text-center text-red-600 py-4">সহায়তা আবেদন লোড করা যায়নি। Migration প্রয়োগ ও এডমিন অনুমতি যাচাই করুন।</div>';
+            container.innerHTML = '<div class="text-center text-red-600 py-4">সহায়তা আবেদন লোড করা যায়নি। এডমিন অনুমতি ও টেবিল অ্যাক্সেস যাচাই করুন।</div>';
         }
     }
 
@@ -19168,7 +19205,28 @@ async function resetAdminPassword(adminId, adminName) {
             alert('উত্তর সংরক্ষণ করা যায়নি। এডমিন অনুমতি যাচাই করুন।');
         }
     }
+
+    async function completeSupportTicket(ticketId) {
+        if (!Number.isInteger(Number(ticketId))) return;
+        if (!confirm('এই অভিযোগটি সম্পন্ন হিসেবে চিহ্নিত করবেন?')) return;
+        const client = initSupabaseClient();
+        if (!client) return alert('Supabase সংযোগ পাওয়া যায়নি');
+        try {
+            const now = new Date().toISOString();
+            const { error } = await client.from('member_support_tickets')
+                .update({ status: 'closed', updated_at: now })
+                .eq('id', Number(ticketId))
+                .not('admin_reply', 'is', null);
+            if (error) throw error;
+            if (typeof showToast === 'function') showToast('অভিযোগটি সম্পন্ন হিসেবে চিহ্নিত হয়েছে', 'success');
+            await loadComplaints();
+        } catch (error) {
+            console.error('Support ticket completion failed:', error);
+            alert('অভিযোগ সম্পন্ন করা যায়নি। এডমিন অনুমতি যাচাই করুন।');
+        }
+    }
     window.saveSupportTicketReply = saveSupportTicketReply;
+    window.completeSupportTicket = completeSupportTicket;
 
     function loadWelfareSettings() {
         const settings = JSON.parse(localStorage.getItem('welfare_settings') || '{"profitPercent":10,"lateFeePercent":50}');
@@ -34213,19 +34271,20 @@ async function approveWithdrawal(withdrawalId) {
 let adminActiveBranchId = null;
 let adminActiveBranchName = null;
 let adminUnreadCount = 0;
+let adminSupportUnreadCount = 0;
 let adminMessagesPollInterval = null;
 
 // 🔔 Header bell badge — existing unread branch messages count only.
 function updateAdminNotificationBell() {
     const badge = document.getElementById('adminNotificationBellBadge');
     if (!badge) return;
-    const count = Math.max(0, Number(adminUnreadCount) || 0);
+    const count = Math.max(0, Number(adminUnreadCount) || 0) + Math.max(0, Number(adminSupportUnreadCount) || 0);
     badge.textContent = count > 99 ? '99+' : String(count);
     badge.style.display = count > 0 ? 'block' : 'none';
     const bell = document.getElementById('adminNotificationBell');
     if (bell) {
         bell.style.color = count > 0 ? '#dc2626' : '#334155';
-        bell.setAttribute('aria-label', count > 0 ? count + ' টি অপঠিত ব্রাঞ্চ মেসেজ' : 'কোনো অপঠিত ব্রাঞ্চ মেসেজ নেই');
+        bell.setAttribute('aria-label', count > 0 ? count + ' টি অপঠিত মেসেজ / নতুন অভিযোগ' : 'কোনো নতুন মেসেজ বা অভিযোগ নেই');
     }
 }
 
@@ -35271,15 +35330,24 @@ function startAdminMessagesPolling() {
             
             const latestUnreadCount = count || 0;
             const newMessageCount = Math.max(0, latestUnreadCount - adminUnreadCount);
-            const hadNewMessages = newMessageCount > 0;
+            const { count: pendingSupportCount } = await client
+                .from('member_support_tickets')
+                .select('id', { count: 'exact', head: true })
+                .eq('status', 'pending');
+            const latestSupportCount = pendingSupportCount || 0;
+            const newSupportCount = Math.max(0, latestSupportCount - adminSupportUnreadCount);
             adminUnreadCount = latestUnreadCount;
+            adminSupportUnreadCount = latestSupportCount;
             updateAdminNotificationBell();
-            if (hadNewMessages) {
+            if (newMessageCount > 0) {
                 await loadAdminMessages();
                 if (adminActiveBranchId) await loadAdminChatMessages();
-                if (typeof showToast === 'function') {
-                    showToast(`💬 ${newMessageCount} টি নতুন ব্রাঞ্চ মেসেজ!`, 'info');
-                }
+                if (typeof showToast === 'function') showToast(`💬 ${newMessageCount} টি নতুন ব্রাঞ্চ মেসেজ!`, 'info');
+            }
+            if (newSupportCount > 0) {
+                if (typeof showToast === 'function') showToast(`📩 সদস্যের ${newSupportCount} টি নতুন অভিযোগ এসেছে!`, 'info');
+                const complaintsTab = document.getElementById('complaintsTab');
+                if (complaintsTab?.classList.contains('active-tab')) await loadComplaints();
             }
         } catch(e) {}
     }, 15000);
