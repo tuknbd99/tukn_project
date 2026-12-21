@@ -285,58 +285,58 @@ async function calculateProfitDistribution(totalProfit, welfarePercent, month, y
     const monthIdx = getMonthIndex(month);
     if (monthIdx === -1) { showToast('মাস সঠিক নয়!', 'error'); return null; }
 
-    // ✅ ১. সব সক্রিয় সদস্য
-    const { data: allMembers, error } = await client
-        .from('members')
-        .select('member_id, full_name, mobile, status')
-        .eq('status', 'active');
-    if (error || !allMembers || allMembers.length === 0) {
-        showToast('সক্রিয় সদস্য লোড ব্যর্থ!', 'error');
-        return null;
-    }
-
-    // ✅ ২. ডুপ্লিকেট চেক
-    const { data: alreadyDistributed } = await client
-        .from('profit_distribution_history')
-        .select('member_id')
-        .eq('month', month).eq('year', year).eq('status', 'completed');
-    const alreadyIds = new Set((alreadyDistributed || []).map(d => d.member_id));
-
-    // ✅✅✅ ৩. RPC: এক কুয়েরিতেই সব সদস্যের ফান্ড
+    // ✅ ১. RPC-ই সক্রিয় সদস্য ও তাদের মাস-শেষ ফান্ডের authoritative source।
+    // members টেবিল আলাদাভাবে পড়লে admin-এর members permission/RLS-এ
+    // তালিকা ফাঁকা হতে পারে, যদিও RPC-তে যোগ্য সদস্যের ফান্ড আছে।
     const { data: funds, error: fundErr } = await client.rpc('get_all_member_funds', {
         p_target_month: monthIdx + 1,
         p_target_year: year
     });
     if (fundErr) {
-        console.error('RPC error:', fundErr);
+        console.error('get_all_member_funds RPC error:', fundErr);
         showToast('ফান্ড হিসাব ব্যর্থ: ' + fundErr.message, 'error');
         return null;
     }
+    const fundRows = Array.isArray(funds) ? funds : [];
+    if (!fundRows.length) {
+        showToast('ফান্ড RPC থেকে কোনো সদস্যের তথ্য আসেনি (' + month + ' ' + year + ')। অনুমতি/সংযোগ পরীক্ষা করুন।', 'error');
+        return null;
+    }
 
-    const fundMap = new Map();
-    for (const f of (funds || [])) fundMap.set(f.member_id, f);
+    // ✅ ২. ওই মাসে আগে তৈরি হওয়া যেকোনো ইতিহাস এন্ট্রি বাদ দিন,
+    // যাতে pending/approved এন্ট্রি থাকলেও দ্বিতীয়বার বণ্টন না হয়।
+    const { data: alreadyDistributed, error: historyErr } = await client
+        .from('profit_distribution_history')
+        .select('member_id,status')
+        .eq('month', month).eq('year', year);
+    if (historyErr) {
+        console.error('Profit history duplicate-check error:', historyErr);
+        showToast('আগের বণ্টন যাচাই করা যায়নি: ' + historyErr.message, 'error');
+        return null;
+    }
+    const alreadyIds = new Set((alreadyDistributed || []).map(d => d.member_id));
 
-    // ✅ ৪. প্রতিটি সদস্যের জন্য হিসাব
+    // ✅ ৩. RPC থেকে পাওয়া নাম, আইডি ও ফান্ড দিয়েই যোগ্য সদস্য বাছাই।
     const memberFunds = [];
     const skippedMembers = [];
     let totalFund = 0;
 
-    for (const member of allMembers) {
-        if (alreadyIds.has(member.member_id)) {
-            skippedMembers.push({ member_id: member.member_id, full_name: member.full_name, reason: 'already_received' });
+    for (const f of fundRows) {
+        const memberId = f.member_id;
+        const memberName = f.full_name || '';
+        if (alreadyIds.has(memberId)) {
+            skippedMembers.push({ member_id: memberId, full_name: memberName, reason: 'already_received' });
             continue;
         }
-        const f = fundMap.get(member.member_id);
-        if (!f) { skippedMembers.push({ member_id: member.member_id, full_name: member.full_name, reason: 'no_data' }); continue; }
         const fund = parseFloat(f.total_fund) || 0;
         if (fund <= 0) {
-            skippedMembers.push({ member_id: member.member_id, full_name: member.full_name, reason: 'zero_fund' });
+            skippedMembers.push({ member_id: memberId, full_name: memberName, reason: 'zero_fund' });
             continue;
         }
         memberFunds.push({
-            member_id: member.member_id,
-            full_name: member.full_name,
-            mobile: member.mobile,
+            member_id: memberId,
+            full_name: memberName,
+            mobile: f.mobile || '',
             totalSavings: parseFloat(f.total_savings) || 0,
             profitSavings: parseFloat(f.profit_savings) || 0,
             profitInvestment: parseFloat(f.profit_investment) || 0,
@@ -345,12 +345,12 @@ async function calculateProfitDistribution(totalProfit, welfarePercent, month, y
         });
         totalFund += fund;
     }
-
     if (memberFunds.length === 0) {
+        const positiveFundCount = fundRows.filter(f => (parseFloat(f.total_fund) || 0) > 0).length;
         if (alreadyIds.size > 0) {
-            showToast(`✅ সব সদস্য ইতিমধ্যে ${month} ${year} এ পেয়েছে!`, 'info');
+            showToast('এই মাসে ' + alreadyIds.size + ' জনের বণ্টন এন্ট্রি আগে থেকেই আছে; ডুপ্লিকেট ঠেকাতে বাদ দেওয়া হয়েছে।', 'info');
         } else {
-            showToast(`কোনো যোগ্য সদস্য নেই! (${month} ${year} পর্যন্ত ফান্ড ০)`, 'error');
+            showToast('যোগ্য সদস্য নেই বলে পাওয়া গেছে। RPC সদস্য: ' + fundRows.length + ', পজিটিভ ফান্ড: ' + positiveFundCount + ', আগের এন্ট্রি: ' + alreadyIds.size + '।', 'error');
         }
         return null;
     }
