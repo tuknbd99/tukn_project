@@ -19134,7 +19134,12 @@ async function resetAdminPassword(adminId, adminName) {
                 .order('created_at', { ascending: false }).limit(200);
             if (error) throw error;
             const tickets = data || [];
-            adminSupportUnreadCount = tickets.filter(ticket => ticket.status === 'pending').length;
+            const { count: pendingCount, error: pendingCountError } = await client
+                .from('member_support_tickets')
+                .select('id', { count: 'exact', head: true })
+                .eq('status', 'pending');
+            if (pendingCountError) throw pendingCountError;
+            adminSupportUnreadCount = pendingCount || 0;
             adminSupportUnreadInitialized = true;
             updateAdminNotificationBell();
             if (!tickets.length) {
@@ -35319,6 +35324,20 @@ async function sendBroadcastMessage() {
 // ✅ Auto-polling (১৫s)
 function startAdminMessagesPolling() {
     if (adminMessagesPollInterval) clearInterval(adminMessagesPollInterval);
+    // পেজ চালুর সঙ্গে সঙ্গেই বর্তমান অপঠিত/নতুন অভিযোগের সংখ্যা দেখান।
+    const initialClient = initSupabaseClient();
+    if (initialClient) {
+        Promise.all([
+            initialClient.from('admin_messages').select('id', { count: 'exact', head: true }).eq('sender_type', 'branch').eq('is_read', false),
+            initialClient.from('member_support_tickets').select('id', { count: 'exact', head: true }).eq('status', 'pending')
+        ]).then(([branchResult, supportResult]) => {
+            if (branchResult.error || supportResult.error) throw (branchResult.error || supportResult.error);
+            adminUnreadCount = branchResult.count || 0;
+            adminSupportUnreadCount = supportResult.count || 0;
+            adminSupportUnreadInitialized = true;
+            updateAdminNotificationBell();
+        }).catch(error => console.warn('Admin notification bell initial refresh failed:', error));
+    }
     adminMessagesPollInterval = setInterval(async () => {
         const client = initSupabaseClient();
         if (!client) return;
