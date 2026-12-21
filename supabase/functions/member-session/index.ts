@@ -717,6 +717,95 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Member is not active" }, 403, cors);
   }
 
+  if (body.action === "support-ticket-create") {
+    const category = typeof body.category === "string" ? body.category.trim() : "query";
+    const subject = typeof body.subject === "string" ? body.subject.trim().slice(0, 120) : "";
+    const message = typeof body.message === "string" ? body.message.trim().slice(0, 3000) : "";
+    if (!["complaint", "suggestion", "query", "other"].includes(category) ||
+        subject.length < 3 || message.length < 10) {
+      return jsonResponse({ error: "বিষয় ও বিস্তারিত বার্তা সঠিকভাবে লিখুন (বার্তা কমপক্ষে ১০ অক্ষরের হতে হবে)" }, 400, cors);
+    }
+    const { data: ticket, error } = await adminClient
+      .from("member_support_tickets")
+      .insert({
+        member_id: memberId,
+        member_name: member.full_name,
+        mobile: member.mobile,
+        category,
+        subject,
+        message,
+        status: "pending",
+      })
+      .select("id,category,subject,message,status,created_at")
+      .single();
+    if (error) {
+      console.error("Support ticket submission failed:", error.message);
+      return jsonResponse({ error: "সহায়তা আবেদন জমা দেওয়া যায়নি" }, 500, cors);
+    }
+    return jsonResponse({ success: true, ticket }, 201, cors);
+  }
+
+  if (body.action === "support-ticket-list") {
+    const { data, error } = await adminClient
+      .from("member_support_tickets")
+      .select("id,category,subject,message,status,admin_reply,created_at,replied_at,updated_at")
+      .eq("member_id", memberId)
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (error) {
+      console.error("Support ticket lookup failed:", error.message);
+      return jsonResponse({ error: "সহায়তা আবেদনের ইতিহাস লোড করা যায়নি" }, 500, cors);
+    }
+    return jsonResponse({ tickets: data || [] }, 200, cors);
+  }
+
+  if (body.action === "member-notifications") {
+    const [noticesResult, paymentsResult, withdrawalsResult, ticketsResult] = await Promise.all([
+      adminClient.from("notices")
+        .select("id,title,message,type,created_at,expires_at,target_audience")
+        .eq("status", "active")
+        .order("created_at", { ascending: false })
+        .limit(20),
+      adminClient.from("payments")
+        .select("id,amount,month,year,approved_at,submitted_at,voucher_slip_no")
+        .eq("member_id", memberId)
+        .eq("status", "approved")
+        .order("approved_at", { ascending: false })
+        .limit(10),
+      adminClient.from("withdrawals")
+        .select("id,amount,type,fund_type,approved_at,requested_at")
+        .eq("member_id", memberId)
+        .eq("status", "approved")
+        .order("approved_at", { ascending: false })
+        .limit(10),
+      adminClient.from("member_support_tickets")
+        .select("id,subject,status,admin_reply,created_at,replied_at,updated_at")
+        .eq("member_id", memberId)
+        .not("admin_reply", "is", null)
+        .order("updated_at", { ascending: false })
+        .limit(10),
+    ]);
+    const failed = [noticesResult, paymentsResult, withdrawalsResult, ticketsResult].find(result => result.error);
+    if (failed?.error) {
+      console.error("Member notification lookup failed:", failed.error.message);
+      return jsonResponse({ error: "নোটিফিকেশন লোড করা যায়নি" }, 500, cors);
+    }
+    const now = Date.now();
+    const notices = (noticesResult.data || []).filter(notice => {
+      if (notice.expires_at && new Date(notice.expires_at).getTime() < now) return false;
+      if (!notice.target_audience || notice.target_audience === "all") return true;
+      if (notice.target_audience === "active" && (member.status === "active" || member.status === "approved")) return true;
+      if (notice.target_audience === "pending" && member.status === "pending") return true;
+      return false;
+    });
+    return jsonResponse({
+      notices,
+      payments: paymentsResult.data || [],
+      withdrawals: withdrawalsResult.data || [],
+      support_updates: ticketsResult.data || [],
+    }, 200, cors);
+  }
+
   if (body.action === "transfer-recipient-lookup") {
     const rawQuery = typeof body.query === "string" ? body.query.trim() : "";
     const query = rawQuery
