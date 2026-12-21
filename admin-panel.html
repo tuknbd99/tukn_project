@@ -4998,7 +4998,11 @@ body.dark-mode .all-clear-box p {
         <div class="content-card">
             <div class="card-header no-print">
                 <h3><i class="fas fa-money-bill-wave mr-2 text-red-600"></i>💸 সদস্যের একাউন্ট থেকে সরাসরি উত্তোলন</h3>
-                <div class="flex gap-2 flex-wrap">
+                <div class="flex gap-2 flex-wrap items-center">
+                    <input id="repairDirectWithdrawalId" type="number" min="1" value="75" placeholder="উত্তোলন ID" class="border rounded px-2 py-1 w-28">
+                    <button onclick="repairSuperAdminDirectWithdrawal()" class="btn btn-warning btn-sm">
+                        <i class="fas fa-wrench mr-1"></i> Ledger সংশোধন
+                    </button>
                     <button onclick="loadMyDirectWithdrawals()" class="btn btn-info btn-sm">
                         <i class="fas fa-history mr-1"></i> আমার উত্তোলনের ইতিহাস
                     </button>
@@ -33320,6 +33324,35 @@ document.addEventListener('DOMContentLoaded', function() {
                         console.log('✅ Direct Deposit Form bound');
                     }
                     
+                    async function repairSuperAdminDirectWithdrawal() {
+                        const withdrawalId = Number(document.getElementById('repairDirectWithdrawalId')?.value);
+                        if (!Number.isInteger(withdrawalId) || withdrawalId <= 0) {
+                            showToast('❌ সঠিক উত্তোলন ID দিন।', 'error');
+                            return;
+                        }
+                        if (typeof isSuperAdmin !== 'function' || !isSuperAdmin()) {
+                            showToast('❌ শুধুমাত্র সুপার অ্যাডমিন এই সংশোধন করতে পারবেন।', 'error');
+                            return;
+                        }
+                        if (!window.confirm(`উত্তোলন #${withdrawalId}-এর Pending Ledger যাচাই করে অনুমোদন ও ব্যালেন্স সমন্বয় করবেন? এটি কেবল আগে Approved হওয়া সরাসরি উত্তোলনের জন্য।`)) return;
+                        const client = initSupabaseClient();
+                        if (!client) { showToast('❌ সংযোগ সমস্যা!', 'error'); return; }
+                        try {
+                            const { data, error } = await client.rpc('process_super_admin_direct_withdrawal', {
+                                p_withdrawal_id: withdrawalId
+                            });
+                            if (error) throw error;
+                            showToast(`✅ Ledger সংশোধন সম্পন্ন। উত্তোলন #${withdrawalId}`, 'success');
+                            if (typeof loadMembers === 'function') await loadMembers();
+                            if (typeof loadRealDashboard === 'function') await loadRealDashboard();
+                            if (typeof loadMyDirectWithdrawals === 'function') await loadMyDirectWithdrawals();
+                            console.log('Direct withdrawal reconciliation:', data);
+                        } catch (e) {
+                            console.error('Direct withdrawal reconciliation failed:', e);
+                            showToast(`❌ সংশোধন ব্যর্থ: ${e.message}`, 'error');
+                        }
+                    }
+
                     async function handleDirectWithdrawalSubmit() {
                         console.log('💸 Direct Withdrawal Submit...');
                         
@@ -33421,43 +33454,34 @@ document.addEventListener('DOMContentLoaded', function() {
                             }]);
                             
                             if (isSuper) {
-                                if (fundType === 'all_funds') {
-                                    const priority = ['profit_balance_referral', 'profit_balance_investment', 'profit_balance_savings', 'referral_bonus', 'balance'];
-                                    const updates = {};
-                                    let remaining = amount;
-                                    for (const key of priority) {
-                                        if (remaining <= 0) break;
-                                        const take = Math.min(remaining, fundMap[key] || 0);
-                                        if (take > 0) {
-                                            updates[key] = (Number(member[key]) || 0) - take;
-                                            remaining -= take;
-                                        }
-                                    }
-                                    updates.updated_at = new Date().toISOString();
-                                    await client.from('members').update(updates).eq('member_id', member.member_id);
-                                } else {
-                                    const newValue = (Number(member[fundType]) || 0) - amount;
-                                    await client.from('members')
-                                        .update({ [fundType]: newValue, updated_at: getBangladeshTime() })
-                                        .eq('member_id', member.member_id);
-                                }
-                                
-                                await client.from('withdrawals').insert([{
-                                    member_id: member.member_id,
-                                    member_name: member.full_name,
-                                    type: fundLabels[fundType] || fundType,
-                                    fund_type: fundType,
-                                    amount: amount,
-                                    payment_method: method,
-                                    transaction_id: transactionId || null,
-                                    status: 'approved',
-                                    requested_at: getBangladeshTime(),
-                                    approved_by: adminName,
-                                    approved_at: getBangladeshTime(),
-                                    note: reason,
-                                    voucher_no: voucherNo,
-                                    is_direct_withdrawal: true
-                                }]);
+                                // Ledger is the single source of truth. Do not update member balances directly.
+                                const { data: withdrawalRow, error: withdrawalInsertError } = await client
+                                    .from('withdrawals')
+                                    .insert([{
+                                        member_id: member.member_id,
+                                        member_name: member.full_name,
+                                        type: fundLabels[fundType] || fundType,
+                                        fund_type: fundType,
+                                        amount: amount,
+                                        payment_method: method,
+                                        transaction_id: transactionId || null,
+                                        status: 'approved',
+                                        requested_at: getBangladeshTime(),
+                                        approved_by: adminName,
+                                        approved_at: getBangladeshTime(),
+                                        note: reason,
+                                        voucher_no: voucherNo,
+                                        is_direct_withdrawal: true
+                                    }])
+                                    .select('id')
+                                    .single();
+                                if (withdrawalInsertError) throw withdrawalInsertError;
+                                const { data: processResult, error: processError } = await client.rpc(
+                                    'process_super_admin_direct_withdrawal',
+                                    { p_withdrawal_id: withdrawalRow.id }
+                                );
+                                if (processError) throw processError;
+                                console.log('✅ Super Admin withdrawal processed through ledger:', processResult);
                             }
                             
                             showToast(isSuper ? `✅ ${formatAmountWithText(amount)} উত্তোলন সফল!` : `⏳ পেন্ডিং!`, isSuper ? 'success' : 'info');
