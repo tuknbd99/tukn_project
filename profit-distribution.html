@@ -719,8 +719,10 @@ async function confirmDistribution() {
         }
 
         if (verifiedResults.length === 0) {
-            await client.from('profit_distributions').update({ status: 'failed' }).eq('id', distributionId);
-            showToast('❌ নতুন কোনো সদস্য বিতরণযোগ্য নেই; রেকর্ডটি ব্যর্থ হিসেবে চিহ্নিত হয়েছে।', 'warning');
+            // কল্যাণ তহবিল ইতোমধ্যে লেখা হয়ে থাকতে পারে; তাই এই মাসকে retry-safe 'failed'
+            // না করে 'partial' রাখি, যাতে একই কল্যাণ ফান্ড দ্বিতীয়বার জমা না হয়।
+            await client.from('profit_distributions').update({ status: 'partial' }).eq('id', distributionId);
+            showToast('❌ নতুন সদস্য বিতরণযোগ্য নেই। রেকর্ডটি আংশিক হিসেবে রাখা হয়েছে; আগে হিসাব মিলিয়ে নিন।', 'warning');
             return;
         }
 
@@ -848,9 +850,27 @@ async function confirmDistribution() {
         console.error('❌ Distribution error:', e);
         if (distributionId) {
             const client = initSupabase();
-            await client.from('profit_distributions').update({ status: 'partial' }).eq('id', distributionId);
+            // কোনো আর্থিক রেকর্ডই না লেখা হলে failed করা নিরাপদ—পরবর্তীতে পুনরায় চেষ্টা করা যাবে।
+            // Welfare/Ledger/History-র যেকোনো রেকর্ড থাকলে partial রেখে duplicate retry বন্ধ রাখি।
+            try {
+                const [welfareCheck, historyCheck, ledgerCheck] = await Promise.all([
+                    client.from('welfare_fund').select('id', { count: 'exact', head: true }).eq('distribution_id_bigint', distributionId),
+                    client.from('profit_distribution_history').select('id', { count: 'exact', head: true }).eq('distribution_id', distributionId),
+                    client.from('main_ledger').select('id', { count: 'exact', head: true })
+                        .eq('reference_id', 'PROFIT-DIST-' + year + '-' + String(getMonthIndex(month) + 1).padStart(2, '0'))
+                        .eq('source', 'profit_distribution').eq('account', 'profit_savings')
+                ]);
+                const hasFinancialRows = (welfareCheck.count || 0) > 0 ||
+                    (historyCheck.count || 0) > 0 || (ledgerCheck.count || 0) > 0;
+                await client.from('profit_distributions')
+                    .update({ status: hasFinancialRows ? 'partial' : 'failed' })
+                    .eq('id', distributionId);
+            } catch(statusCheckError) {
+                console.error('Status reconciliation failed:', statusCheckError);
+                await client.from('profit_distributions').update({ status: 'partial' }).eq('id', distributionId);
+            }
         }
-        showToast('বন্টন ব্যর্থ: ' + (e.message || 'Unknown') + ' — রেকর্ডটি আংশিক/পর্যালোচনাধীন রাখা হয়েছে; পুনরায় চালাবেন না।', 'error');
+        showToast('বন্টন ব্যর্থ: ' + (e.message || 'Unknown') + ' — আর্থিক রেকর্ড থাকলে আংশিক, না থাকলে পুনরায় চেষ্টাযোগ্য হিসেবে চিহ্নিত হয়েছে।', 'error');
     } finally {
         confirmBtn.disabled = false;
         confirmBtn.innerHTML = '<i class="fas fa-check-circle mr-2"></i> বন্টন নিশ্চিত করুন';
