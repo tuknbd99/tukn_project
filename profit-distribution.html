@@ -308,7 +308,7 @@ async function calculateProfitDistribution(totalProfit, welfarePercent, month, y
     const { data: alreadyDistributed, error: historyErr } = await client
         .from('profit_distribution_history')
         .select('member_id,status')
-        .eq('month', month).eq('year', year);
+        .eq('month', month).eq('year', year).not('status', 'in', '(failed,cancelled)');
     if (historyErr) {
         console.error('Profit history duplicate-check error:', historyErr);
         showToast('আগের বণ্টন যাচাই করা যায়নি: ' + historyErr.message, 'error');
@@ -585,6 +585,7 @@ async function confirmDistribution() {
     confirmBtn.disabled = true;
     confirmBtn.innerHTML = '<span class="loading"></span> প্রক্রিয়াকরণ...';
 
+    let distributionId = null;
     try {
         const client = initSupabase();
         if (!client) { showToast('Supabase সংযোগ সমস্যা!', 'error'); return; }
@@ -620,7 +621,7 @@ async function confirmDistribution() {
                 welfare_from_loan: previewData.loanServiceCharge,
                 welfare_from_profit: previewData.welfareFromProfit,
                 welfare_total: previewData.welfareTotal,
-                status: 'approved',
+                status: 'processing',
                 distributed_at: new Date().toISOString()
             }])
             .select();
@@ -632,7 +633,7 @@ async function confirmDistribution() {
             }
             throw masterError;
         }
-        const distributionId = masterData[0].id;
+        distributionId = masterData[0].id;
         console.log('✅ Master entry:', distributionId);
 
         // ২. কল্যাণ তহবিল — ৪টি উৎস
@@ -697,8 +698,8 @@ async function confirmDistribution() {
 
         if (welfareEntries.length > 0) {
             const { error: wErr } = await client.from('welfare_fund').insert(welfareEntries);
-            if (wErr) console.error('Welfare insert error:', wErr);
-            else console.log(`✅ ${welfareEntries.length} welfare entries inserted`);
+            if (wErr) throw new Error('কল্যাণ তহবিল সংরক্ষণ ব্যর্থ; সদস্যদের লভ্যাংশ বিতরণ বন্ধ রাখা হয়েছে: ' + wErr.message);
+            console.log(`✅ ${welfareEntries.length} welfare entries inserted`);
         }
 
         // ৩. সেফটি চেক + আপডেট
@@ -717,7 +718,8 @@ async function confirmDistribution() {
         }
 
         if (verifiedResults.length === 0) {
-            showToast('❌ সব সদস্য ইতিমধ্যে পেয়েছে!', 'warning');
+            await client.from('profit_distributions').update({ status: 'failed' }).eq('id', distributionId);
+            showToast('❌ নতুন কোনো সদস্য বিতরণযোগ্য নেই; রেকর্ডটি ব্যর্থ হিসেবে চিহ্নিত হয়েছে।', 'warning');
             return;
         }
 
@@ -824,7 +826,13 @@ async function confirmDistribution() {
             await new Promise(r => setTimeout(r, BETWEEN_DELAY));
         }
 
-        // ৫. History প্রতিটি সদস্যের Ledger entry-র সাথেই atomicভাবে সংরক্ষিত হয়েছে।
+        // ৫. প্রতিটি সদস্যের ফলাফল যাচাই করে মাস্টার স্ট্যাটাস চূড়ান্ত করা।
+        const finalStatus = updateFailCount === 0 ? 'approved' : (successCount > 0 ? 'partial' : 'failed');
+        const { error: finalStatusError } = await client
+            .from('profit_distributions')
+            .update({ status: finalStatus })
+            .eq('id', distributionId);
+        if (finalStatusError) throw finalStatusError;
 
         // ৬. সফল মেসেজ
         let successMsg = `✅ ${successCount} জন সদস্যকে লভ্যাংশ দেওয়া হয়েছে!`;
@@ -837,7 +845,11 @@ async function confirmDistribution() {
 
     } catch(e) {
         console.error('❌ Distribution error:', e);
-        showToast('বন্টন ব্যর্থ: ' + (e.message || 'Unknown'), 'error');
+        if (distributionId) {
+            const client = initSupabase();
+            await client.from('profit_distributions').update({ status: 'partial' }).eq('id', distributionId);
+        }
+        showToast('বন্টন ব্যর্থ: ' + (e.message || 'Unknown') + ' — রেকর্ডটি আংশিক/পর্যালোচনাধীন রাখা হয়েছে; পুনরায় চালাবেন না।', 'error');
     } finally {
         confirmBtn.disabled = false;
         confirmBtn.innerHTML = '<i class="fas fa-check-circle mr-2"></i> বন্টন নিশ্চিত করুন';
@@ -877,7 +889,7 @@ async function loadDistributionHistory() {
                 <td>${formatAmountText(d.deductionamount || 0)}</td>
                 <td>${formatAmountText(d.totaldistributed || 0)}</td>
                 <td>${d.eligiblemembers || 0} জন</td>
-                <td><span class="badge badge-success">✅ অনুমোদিত</span></td>
+                <td><span class="badge ${d.status === 'approved' ? 'badge-success' : (d.status === 'processing' || d.status === 'partial' ? 'badge-pending' : 'badge-danger')}">${d.status === 'approved' ? '✅ সম্পন্ন' : d.status === 'processing' ? '⏳ প্রক্রিয়াধীন' : d.status === 'partial' ? '⚠️ আংশিক/যাচাই দরকার' : '❌ ব্যর্থ/বাতিল'}</span></td>
                 <td><button onclick="viewDistributionDetail('${d.id}')" class="btn-success text-xs"><i class="fas fa-eye"></i></button></td>
             </tr>`).join('');
     } catch(e) {
