@@ -15149,6 +15149,7 @@ async function generateStatement(fundFilter = "all") {
             loansRes,
             loanPaymentsRes,
             transfersRes,
+            fundTransfersRes,
             bonusRes,
             profitRes
         ] = await Promise.all([
@@ -15193,7 +15194,14 @@ async function generateStatement(fundFilter = "all") {
                 .gte('created_at', fromDateTime)
                 .lte('created_at', toDateTime),
             
-            // ৫চ. রেফারেল বোনাস লগ (RPC দিয়ে)
+            // ৫চ. অনুমোদিত ফান্ড ট্রান্সফার (সঞ্চয় / রেফারেল বোনাস)
+            client.from('fund_transfers').select('*')
+                .or(`sender_id.eq.${currentUser.id},receiver_id.eq.${currentUser.id}`)
+                .eq('status', 'approved')
+                .gte('requested_at', fromDateTime)
+                .lte('requested_at', toDateTime),
+
+            // ৫ছ. রেফারেল বোনাস লগ (RPC দিয়ে)
             client.rpc('get_referral_bonus_logs', {
                 p_member_id: currentUser.id
             }),
@@ -15214,6 +15222,7 @@ async function generateStatement(fundFilter = "all") {
         if (loansRes.error) console.error('❌ loans:', loansRes.error);
         if (loanPaymentsRes.error) console.error('❌ loan_payments:', loanPaymentsRes.error);
         if (transfersRes.error) console.error('❌ transfers:', transfersRes.error);
+        if (fundTransfersRes.error) console.error('❌ fund_transfers:', fundTransfersRes.error);
         if (bonusRes.error) console.error('❌ bonus:', bonusRes.error);
         if (profitRes.error) console.error('❌ profit:', profitRes.error);
         
@@ -15223,6 +15232,7 @@ async function generateStatement(fundFilter = "all") {
             loans: loansRes.data?.length || 0,
             loan_payments: loanPaymentsRes.data?.length || 0,
             transfers: transfersRes.data?.length || 0,
+            fund_transfers: fundTransfersRes.data?.length || 0,
             bonus: bonusRes.data?.length || 0,
             profit: profitRes.data?.length || 0
         });
@@ -15331,7 +15341,26 @@ async function generateStatement(fundFilter = "all") {
             }
         });
         
-        // ৭চ. রেফারেল বোনাস (RPC থেকে)
+        // ৭চ. অনুমোদিত ফান্ড ট্রান্সফার — প্রকৃত fund_transfers টেবিল থেকে
+        (fundTransfersRes.data || []).forEach(t => {
+            const isSender = String(t.sender_id) === String(currentUser.id);
+            const isBonusFund = String(t.fund_type || '').includes('রেফারেল');
+            const isOutgoing = isSender;
+            const fundLabel = isBonusFund ? 'রেফারেল বোনাস' : 'সঞ্চয়';
+            transactions.push({
+                date: t.completed_at || t.approved_at || t.requested_at,
+                type: fundLabel + (isOutgoing ? ' ফান্ড ট্রান্সফার (প্রেরণ)' : ' ফান্ড ট্রান্সফার (প্রাপ্তি)'),
+                typeClass: isBonusFund ? 'referral' : (isOutgoing ? 'transfer-out' : 'transfer-in'),
+                description: (isOutgoing ? 'গ্রহীতা: ' + (t.receiver_id || '-') : 'প্রেরক: ' + (t.sender_id || '-')) + (t.note ? ' | ' + t.note : ''),
+                method: 'অভ্যন্তরীণ ট্রান্সফার',
+                reference: t.transaction_id || '',
+                credit: isOutgoing ? 0 : (Number(t.amount) || 0),
+                debit: isOutgoing ? (Number(t.amount) || 0) : 0,
+                sortPriority: 7
+            });
+        });
+
+        // ৭ছ. রেফারেল বোনাস (RPC থেকে)
         (bonusRes.data || []).forEach(b => {
             const bonusDate = b.created_at ? new Date(b.created_at) : null;
             const fromDateObj2 = new Date(fromDateTime);
