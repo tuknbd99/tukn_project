@@ -111,9 +111,9 @@
                 <input type="number" id="totalProfit" class="form-input" placeholder="যেমন: 600" min="1">
             </div>
             <div>
-                <label class="block text-sm font-semibold text-gray-700 mb-1">লভ্যাংশ কল্যাণ (%) <span class="text-red-500">*</span></label>
-                <input type="number" id="welfarePercent" class="form-input" value="30" min="0" max="100" step="0.5">
-                <p class="text-xs text-gray-400 mt-1">লভ্যাংশের কত % কল্যাণে যাবে</p>
+                <label class="block text-sm font-semibold text-gray-700 mb-1">সদস্যদের বণ্টন (%)</label>
+                <input type="number" id="welfarePercent" class="form-input" value="100" disabled>
+                <p class="text-xs text-gray-400 mt-1">ইনপুটের সম্পূর্ণ অর্থ সদস্যদের মধ্যে বণ্টিত হবে</p>
             </div>
             <div>
                 <label class="block text-sm font-semibold text-gray-700 mb-1">ঋণ সার্ভিস (%) <span class="text-red-500">*</span></label>
@@ -164,10 +164,8 @@
                             <th style="text-align:right;">#</th>
                             <th style="text-align:right;">সদস্য</th>
                             <th style="text-align:right;">📊 সঞ্চয়</th>
-                            <th style="text-align:right;">📈 পূর্ব সঞ্চয় লাভ</th>
-                            <th style="text-align:right;">📈 পূর্ব বিনিয়োগ লাভ</th>
-                            <th style="text-align:right;">📈 পূর্ব রেফারেল লাভ</th>
-                            <th style="text-align:right;">💰 মোট ফান্ড</th>
+                            <th style="text-align:right;">📈 পূর্ব জমাকৃত লভ্যাংশ</th>
+                            <th style="text-align:right;">💰 লভ্যাংশযোগ্য মোট</th>
                             <th style="text-align:right;">🎁 প্রাপ্ত লভ্যাংশ</th>
                         </tr>
                     </thead>
@@ -277,8 +275,9 @@ function getBengaliMonth(monthName) {
 // ✅ মাস্টার ফাংশন: RPC দিয়ে সব সদস্যের ফান্ড এক কুয়েরিতে
 // ============================================================
 async function calculateProfitDistribution(totalProfit, welfarePercent, month, year) {
-    const welfareAmount = totalProfit * (welfarePercent / 100);
-    const distributableAmount = totalProfit - welfareAmount;
+    // এডমিনের ইনপুটের সম্পূর্ণ অর্থই সদস্যদের মধ্যে বণ্টিত হবে।
+    const welfareAmount = 0;
+    const distributableAmount = Number(totalProfit.toFixed(2));
     const client = initSupabase();
     if (!client) return null;
 
@@ -328,7 +327,11 @@ async function calculateProfitDistribution(totalProfit, welfarePercent, month, y
             skippedMembers.push({ member_id: memberId, full_name: memberName, reason: 'already_received' });
             continue;
         }
-        const fund = parseFloat(f.total_fund) || 0;
+        // কেবল মূল সঞ্চয় + পূর্বে জমাকৃত সঞ্চয়-লভ্যাংশ যোগ্য।
+        // বিনিয়োগ/রেফারেল বা অন্য কোনো ফান্ডের লাভ বাদ।
+        const eligibleSavings = parseFloat(f.total_savings) || 0;
+        const eligibleDividend = parseFloat(f.profit_savings) || 0;
+        const fund = Number((eligibleSavings + eligibleDividend).toFixed(2));
         if (fund <= 0) {
             skippedMembers.push({ member_id: memberId, full_name: memberName, reason: 'zero_fund' });
             continue;
@@ -337,10 +340,10 @@ async function calculateProfitDistribution(totalProfit, welfarePercent, month, y
             member_id: memberId,
             full_name: memberName,
             mobile: f.mobile || '',
-            totalSavings: parseFloat(f.total_savings) || 0,
-            profitSavings: parseFloat(f.profit_savings) || 0,
-            profitInvestment: parseFloat(f.profit_investment) || 0,
-            profitReferral: parseFloat(f.profit_referral) || 0,
+            totalSavings: eligibleSavings,
+            profitSavings: eligibleDividend,
+            profitInvestment: 0,
+            profitReferral: 0,
             totalFund: fund
         });
         totalFund += fund;
@@ -356,20 +359,23 @@ async function calculateProfitDistribution(totalProfit, welfarePercent, month, y
     }
 
     const perTakaProfit = totalFund > 0 ? distributableAmount / totalFund : 0;
-    let totalDistributed = 0;
-    const results = memberFunds.map(m => {
-        const profitShare = perTakaProfit * m.totalFund;
-        totalDistributed += profitShare;
-        const ratioSavings = m.totalFund > 0 ? (m.totalSavings + m.profitSavings) / m.totalFund : 1;
-        return {
-            ...m,
-            profitShare,
-            shareSavings: profitShare * ratioSavings,
-            shareInvestment: profitShare * (m.profitInvestment / (m.totalFund || 1)),
-            shareReferral: profitShare * (m.profitReferral / (m.totalFund || 1)),
-            perTaka: perTakaProfit
-        };
+    // প্রতিটি শেয়ার পয়সায় round করে অবশিষ্ট পয়সা সর্ববৃহৎ শেয়ারে যোগ।
+    const targetCents = Math.round(distributableAmount * 100);
+    const rawShares = memberFunds.map(m => perTakaProfit * m.totalFund * 100);
+    const roundedCents = rawShares.map(v => Math.round(v));
+    const centsDifference = targetCents - roundedCents.reduce((sum, v) => sum + v, 0);
+    if (roundedCents.length && centsDifference !== 0) {
+        let largestIndex = 0;
+        for (let i = 1; i < rawShares.length; i++) {
+            if (rawShares[i] > rawShares[largestIndex]) largestIndex = i;
+        }
+        roundedCents[largestIndex] += centsDifference;
+    }
+    const results = memberFunds.map((m, i) => {
+        const profitShare = roundedCents[i] / 100;
+        return { ...m, profitShare, shareSavings: profitShare, shareInvestment: 0, shareReferral: 0, perTaka: perTakaProfit };
     });
+    const totalDistributed = results.reduce((sum, m) => sum + m.profitShare, 0);
 
     return {
         totalProfit, welfareAmount, distributableAmount,
@@ -389,7 +395,7 @@ async function calculateAndPreview() {
     const month = document.getElementById('profitMonth').value;
     const year = parseInt(document.getElementById('profitYear').value);
     const totalProfit = parseFloat(document.getElementById('totalProfit').value);
-    const welfarePercent = parseFloat(document.getElementById('welfarePercent').value);
+    const welfarePercent = 0;
     const loanServicePercent = parseFloat(document.getElementById('loanServicePercent').value) || 1;
 
     if (!totalProfit || totalProfit <= 0) { showToast('সঠিক লাভের পরিমাণ দিন!', 'error'); return; }
@@ -446,7 +452,7 @@ async function calculateAndPreview() {
         const totalLateFeeWaived = parseFloat(lateFeeWaived) || 0;
 
         // ✅✅✅ লভ্যাংশের কল্যাণ (ইনপুট %)
-        const welfareFromProfit = totalProfit * (welfarePercent / 100);
+        const welfareFromProfit = 0; // ইনপুটের অর্থ থেকে কল্যাণে কোনো কর্তন হবে না।
 
         // ✅✅✅ সর্বমোট কল্যাণ
         const welfareTotal = loanServiceCharge + totalLateFeeCollected + welfareFromProfit;
@@ -503,9 +509,7 @@ async function calculateAndPreview() {
         tbody.innerHTML = result.results.map((m, i) => {
             const fundParts = [];
             if (m.totalSavings > 0) fundParts.push(`সঞ্চয়: ${formatAmountText(m.totalSavings)}`);
-            if (m.profitSavings > 0) fundParts.push(`সঞ্চয় লাভ: ${formatAmountText(m.profitSavings)}`);
-            if (m.profitInvestment > 0) fundParts.push(`বিনিয়োগ লাভ: ${formatAmountText(m.profitInvestment)}`);
-            if (m.profitReferral > 0) fundParts.push(`রেফারেল লাভ: ${formatAmountText(m.profitReferral)}`);
+            if (m.profitSavings > 0) fundParts.push(`জমাকৃত লভ্যাংশ: ${formatAmountText(m.profitSavings)}`);
             const fundBreakdown = fundParts.join(' + ');
             return `
                 <tr>
@@ -516,8 +520,6 @@ async function calculateAndPreview() {
                     </td>
                     <td><strong class="text-blue-600">${formatAmountText(m.totalSavings)}</strong></td>
                     <td>${formatAmountText(m.profitSavings)}</td>
-                    <td>${formatAmountText(m.profitInvestment)}</td>
-                    <td>${formatAmountText(m.profitReferral)}</td>
                     <td>
                         <strong class="text-purple-600">${formatAmountText(m.totalFund)}</strong>
                         <div class="fund-breakdown text-xs text-gray-400">${fundBreakdown}</div>
@@ -530,7 +532,7 @@ async function calculateAndPreview() {
         document.getElementById('previewMessage').innerHTML = `
             <div class="bg-green-50 p-3 rounded-lg border border-green-200 text-green-700">
                 <i class="fas fa-check-circle mr-2"></i>
-                <strong>${result.memberCount}</strong> জন সদস্যের মধ্যে <strong>${formatAmountText(result.distributableAmount)}</strong> বিতরণ হবে।
+                <strong>${result.memberCount}</strong> জন সদস্যের মধ্যে ইনপুটের সম্পূর্ণ <strong>${formatAmountText(result.distributableAmount)}</strong> বিতরণ হবে।
                 প্রতি টাকার লভ্যাংশ: <strong>${result.perTakaProfit.toFixed(4)}</strong> টাকা
                 <br><span class="text-sm mt-1 block">
                     🏛️ সর্বমোট কল্যাণ: <strong>${formatAmountText(result.welfareTotal)}</strong>
@@ -560,7 +562,7 @@ async function confirmDistribution() {
 
     const month = document.getElementById('profitMonth').value;
     const year = parseInt(document.getElementById('profitYear').value);
-    const welfarePercent = parseFloat(document.getElementById('welfarePercent').value);
+    const welfarePercent = 0;
     const loanServicePercent = parseFloat(document.getElementById('loanServicePercent').value) || 1;
     const totalProfit = parseFloat(document.getElementById('totalProfit').value);
 
@@ -574,7 +576,7 @@ async function confirmDistribution() {
 🏛️ কল্যাণ ফান্ড:
 - ঋণ সার্ভিস (${loanServicePercent}%): ${formatAmountText(previewData.loanServiceCharge)}
 - আদায়কৃত বিলম্ব ফি: ${formatAmountText(previewData.totalLateFeeCollected)}
-- লভ্যাংশ (${welfarePercent}%): ${formatAmountText(previewData.welfareFromProfit)}
+- লভ্যাংশ থেকে কর্তন: ০.০০ টাকা
 - সর্বমোট: ${formatAmountText(previewData.welfareTotal)}
 
 আপনি কি এই বন্টন নিশ্চিত করছেন?`;
@@ -619,6 +621,19 @@ async function confirmDistribution() {
             return;
         }
 
+        // একই মাসের ব্যর্থ প্রচেষ্টার সার্ভিস/বিলম্ব ফি থাকলে পুনরায় যোগ নয়।
+        const { data: existingWelfare, error: existingWelfareError } = await client
+            .from('welfare_fund').select('id, source, total').eq('month', month).eq('year', year)
+            .in('source', ['loan_service', 'late_fee']);
+        if (existingWelfareError) throw existingWelfareError;
+        for (const source of ['loan_service', 'late_fee']) {
+            const matching = (existingWelfare || []).filter(row => row.source === source);
+            if (matching.length > 1) throw new Error(month + ' ' + year + ' এর ' + source + ' রেকর্ড একাধিক; আগে অডিট প্রয়োজন।');
+            const expected = source === 'loan_service' ? previewData.loanServiceCharge : previewData.totalLateFeeCollected;
+            if (matching.length === 1 && Math.abs(Number(matching[0].total) - expected) > 0.005)
+                throw new Error(month + ' ' + year + ' এর ' + source + ' রেকর্ড বর্তমান হিসাবের সঙ্গে মিলছে না; বণ্টন বন্ধ।');
+        }
+
         // ১. মাস্টার এন্ট্রি
         const { data: masterData, error: masterError } = await client
             .from('profit_distributions')
@@ -654,7 +669,8 @@ async function confirmDistribution() {
         // ২. কল্যাণ তহবিল — ৪টি উৎস
         const welfareEntries = [];
 
-        if (previewData.loanServiceCharge > 0) {
+        const existingWelfareSources = new Set((existingWelfare || []).map(row => row.source));
+        if (previewData.loanServiceCharge > 0 && !existingWelfareSources.has('loan_service')) {
             welfareEntries.push({
                 total: previewData.loanServiceCharge,
                 source: 'loan_service',
@@ -668,7 +684,7 @@ async function confirmDistribution() {
             });
         }
 
-        if (previewData.totalLateFeeCollected > 0) {
+        if (previewData.totalLateFeeCollected > 0 && !existingWelfareSources.has('late_fee')) {
             welfareEntries.push({
                 total: previewData.totalLateFeeCollected,
                 source: 'late_fee',
@@ -693,23 +709,7 @@ async function confirmDistribution() {
             });
         }
 
-        if (previewData.welfareTotal > 0) {
-            welfareEntries.push({
-                total: previewData.welfareTotal,
-                source: 'total',
-                total_combined: previewData.welfareTotal,
-                late_fee_collected: previewData.totalLateFeeCollected,
-                late_fee_waived: previewData.totalLateFeeWaived,
-                loan_amount: previewData.totalLoanDisbursed,
-                service_charge: previewData.loanServiceCharge,
-                service_charge_percent: loanServicePercent,
-                profit_welfare: previewData.welfareFromProfit,
-                month: month, year: year,
-                distribution_id_bigint: distributionId,
-                note: `${month} ${year} — সর্বমোট কল্যাণ (ঋণ + বিলম্ব ফি + লভ্যাংশ)`,
-                created_at: new Date().toISOString()
-            });
-        }
+        // Summary row লেখা হবে না; component row-গুলোর যোগফলই মোট কল্যাণ।
 
         if (welfareEntries.length > 0) {
             const { error: wErr } = await client.from('welfare_fund').insert(welfareEntries);
@@ -772,12 +772,12 @@ async function confirmDistribution() {
                             savings_amount: m.totalSavings || 0,
                             referral_bonus: 0,
                             savings_profit_balance: m.profitSavings || 0,
-                            referral_profit_balance: m.profitReferral || 0,
-                            savings_profit: m.shareSavings || 0,
+                            referral_profit_balance: 0,
+                            savings_profit: m.profitShare || 0,
                             referral_bonus_profit: 0,
-                            savings_balance_profit: m.shareSavings || 0,
-                            investment_profit: m.shareInvestment || 0,
-                            referral_balance_profit: m.shareReferral || 0
+                            savings_balance_profit: m.profitShare || 0,
+                            investment_profit: 0,
+                            referral_balance_profit: 0
                         }
                     });
 
