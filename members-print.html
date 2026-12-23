@@ -940,6 +940,70 @@ async function fetchAllTransactionPages(makeQuery) {
     return rows;
 }
 
+// লোনের তথ্য আলাদা করে আনা হয়, যাতে সাধারণ লেনদেনের ফিল্টার/ম্যাপিংয়ে হারিয়ে না যায়।
+async function loadSelectedMembersLoans(client, members) {
+    const memberIds = [...new Set(members.map(m => String(m.member_id || '').trim()).filter(Boolean))];
+    const result = Object.fromEntries(memberIds.map(id => [id, []]));
+    if (!memberIds.length) return result;
+
+    const { data: applications, error: loanError } = await client
+        .from('loan_applications')
+        .select('id, member_id, member_name, loan_type, amount, duration_months, duration_text, total_payable, emi_amount, application_no, date, approved_at, submitted_at, status')
+        .in('member_id', memberIds)
+        .ilike('status', 'approved');
+    if (loanError) throw new Error('লোন আবেদন লোড: ' + loanError.message);
+
+    const approvedLoans = applications || [];
+    const loanIds = approvedLoans.map(row => row.id).filter(id => id !== null && id !== undefined);
+    let payments = [];
+    if (loanIds.length) {
+        const { data, error } = await client
+            .from('loan_payments')
+            .select('id, loan_id, installment_no, emi_amount, late_fee, total_amount, payment_date, approved_at, created_at, transaction_id, payment_method, status')
+            .in('loan_id', loanIds)
+            .ilike('status', 'approved');
+        if (error) throw new Error('লোন কিস্তির তথ্য লোড: ' + error.message);
+        payments = data || [];
+    }
+
+    const memberByLoanId = new Map();
+    approvedLoans.forEach(loan => {
+        const memberId = String(loan.member_id || '').trim();
+        if (!result[memberId]) return;
+        memberByLoanId.set(String(loan.id), memberId);
+        result[memberId].push({
+            type: 'লোন গ্রহণ',
+            date: loan.approved_at || loan.date || loan.submitted_at,
+            amount: Number(loan.amount) || 0,
+            details: (loan.loan_type || 'সাধারণ লোন') +
+                ' | মেয়াদ: ' + (loan.duration_text || loan.duration_months || '—') +
+                ' | মোট পরিশোধযোগ্য: ' + (loan.total_payable ?? '—') +
+                ' | মাসিক কিস্তি: ' + (loan.emi_amount ?? '—'),
+            reference: loan.application_no || ('LOAN-' + loan.id)
+        });
+    });
+
+    payments.forEach(payment => {
+        const memberId = memberByLoanId.get(String(payment.loan_id));
+        if (!memberId || !result[memberId]) return;
+        result[memberId].push({
+            type: 'লোন পরিশোধ',
+            date: payment.payment_date || payment.approved_at || payment.created_at,
+            amount: Number(payment.total_amount ?? payment.emi_amount) || 0,
+            details: 'কিস্তি #' + (payment.installment_no || '—') +
+                ' | কিস্তি: ' + (payment.emi_amount ?? '—') +
+                ' | বিলম্ব ফি: ' + (payment.late_fee ?? 0) +
+                (payment.payment_method ? ' | ' + payment.payment_method : ''),
+            reference: payment.transaction_id || ('PAY-' + payment.id)
+        });
+    });
+
+    Object.values(result).forEach(rows =>
+        rows.sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0))
+    );
+    return result;
+}
+
 function txStatusLabel(status) {
     const labels = {
         approved: 'অনুমোদিত', completed: 'সম্পন্ন', active: 'সক্রিয়',
@@ -1229,8 +1293,13 @@ async function startPrint() {
     const client = initSupabase();
     try {
         showLoading(true, 'নির্বাচিত সদস্যদের লেনদেন লোড হচ্ছে...');
-        const transactionsByMember = await loadSelectedMembersTransactions(client, selected);
-        renderPrintPages(selected, transactionsByMember, loanFilters);
+        const [transactionsByMember, loansByMember] = await Promise.all([
+            loadSelectedMembersTransactions(client, selected),
+            loadSelectedMembersLoans(client, selected)
+        ]);
+        const loanCount = Object.values(loansByMember).reduce((sum, rows) => sum + rows.length, 0);
+        console.info('Member print loan records loaded:', loanCount);
+        renderPrintPages(selected, transactionsByMember, loansByMember, loanFilters);
         showLoading(false);
     } catch (error) {
         console.error('Member transaction preview load error:', error);
@@ -1287,21 +1356,21 @@ async function shareCurrentPage() {
         }
     }
 }
-function renderPrintPages(members, transactionsByMember = {}, loanFilters = {}) {
+function renderPrintPages(members, transactionsByMember = {}, loansByMember = {}, loanFilters = {}) {
     const output = document.getElementById('printOutput');
 
-    // প্রতিটি সদস্যের প্রোফাইল, আর্থিক বিবরণী ও লোন বিবরণী পাশাপাশি রাখুন।
-    // আগে সব সদস্যের লোন পৃষ্ঠা একেবারে শেষে চলে যাওয়ায় সেটি সহজে চোখে পড়ত না।
+    // প্রতিটি সদস্যের তথ্যের পরেই তার লেনদেন ও আলাদা লোন বিবরণী দেখানো হবে।
     output.innerHTML = members.map((member, index) => {
         const memberTransactions = transactionsByMember[member.member_id] || [];
+        const memberLoans = loansByMember[String(member.member_id || '').trim()] || [];
         return renderMemberPage(member, index + 1, members.length) +
             renderMemberTransactionsPage(member, memberTransactions) +
-            renderMemberLoanPage(member, memberTransactions, loanFilters);
+            renderMemberLoanPage(member, memberLoans, loanFilters);
     }).join('');
 }
 
 function renderMemberLoanPage(member, transactions, filters = {}) {
-    const allLoanRows = (transactions || []).filter(t => t.direction === 'লোন' || t.type === 'লোন পরিশোধ');
+    const allLoanRows = (transactions || []).filter(t => t.type === 'লোন গ্রহণ' || t.type === 'লোন পরিশোধ');
     const from = filters.from ? new Date(filters.from + 'T00:00:00') : null;
     const to = filters.to ? new Date(filters.to + 'T23:59:59') : null;
     let rows = allLoanRows.filter(t => {
