@@ -4358,6 +4358,33 @@ body.financial-values-hidden .privacy-sensitive-value {
             </div>
         </div>
 
+        <!-- Member-to-member private chat -->
+        <section class="bg-white rounded-xl shadow-md p-4 mt-5" id="memberChatFeature">
+            <div class="flex items-center justify-between gap-2 mb-3">
+                <div><h3 class="font-bold text-emerald-700"><i class="fas fa-comments mr-2"></i>সদস্য যোগাযোগ</h3><p class="text-xs text-gray-500 mt-1">সদস্য আইডি বা মোবাইল দিয়ে অন্য সদস্যকে খুঁজে ব্যক্তিগত বার্তা পাঠান।</p></div>
+                <button type="button" onclick="loadMemberChats()" class="text-emerald-600 text-xs font-semibold">রিফ্রেশ</button>
+            </div>
+            <div id="memberChatRestrictionNotice" class="hidden rounded-lg border border-rose-200 bg-rose-50 p-3 mb-3 text-sm"></div>
+            <div class="flex gap-2 mb-3">
+                <input id="memberChatSearchInput" class="min-w-0 flex-1 border rounded-lg p-2 text-sm" maxlength="100" placeholder="সদস্য আইডি / পূর্ণ মোবাইল নম্বর">
+                <button type="button" onclick="searchMemberChatContact()" class="bg-emerald-600 text-white rounded-lg px-4 text-sm font-semibold">খুঁজুন</button>
+            </div>
+            <div id="memberChatSearchResults" class="space-y-2 mb-3"></div>
+            <h4 class="font-semibold text-gray-700 text-sm mb-2">আমার কথোপকথন</h4>
+            <div id="memberChatConversationList" class="space-y-2 mb-3"><p class="text-xs text-gray-500">চ্যাট লোড হচ্ছে...</p></div>
+            <div id="memberChatWindow" class="hidden border rounded-xl overflow-hidden">
+                <div class="flex items-center justify-between gap-2 bg-emerald-50 p-3 border-b">
+                    <div><p id="memberChatPeerName" class="font-bold text-sm text-gray-800">সদস্য</p><p id="memberChatPeerId" class="text-[11px] text-gray-500"></p></div>
+                    <button type="button" onclick="reportMemberChat()" class="text-xs text-rose-600 font-semibold"><i class="fas fa-flag mr-1"></i>রিপোর্ট</button>
+                </div>
+                <div id="memberChatMessages" class="p-3 space-y-2 h-64 overflow-y-auto bg-gray-50"><p class="text-xs text-gray-500">বার্তা লোড হচ্ছে...</p></div>
+                <form id="memberChatSendForm" onsubmit="sendMemberChatMessage(event)" class="flex gap-2 p-2 border-t">
+                    <input id="memberChatMessageInput" maxlength="3000" class="min-w-0 flex-1 border rounded-lg p-2 text-sm" placeholder="বার্তা লিখুন..." required>
+                    <button id="memberChatSendButton" type="submit" class="bg-emerald-600 text-white rounded-lg px-4 text-sm font-semibold">পাঠান</button>
+                </form>
+            </div>
+        </section>
+
     </div>
     <!-- ═══ END TAB ৬: নোটিশ ═══ -->
 
@@ -12978,6 +13005,138 @@ async function submitMemberSupportTicket(event) {
         if (submit) { submit.disabled = false; submit.innerHTML = '<i class="fas fa-paper-plane mr-1"></i>আবেদন জমা দিন'; }
     }
 }
+
+let activeMemberChatId = null;
+let activeMemberChatPeer = null;
+let memberChatRefreshTimer = null;
+let memberChatCountdownTimer = null;
+
+function memberChatEscape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+function formatMemberChatCountdown(endAt) {
+    const remaining = Math.max(0, new Date(endAt).getTime() - Date.now());
+    const days = Math.floor(remaining / 86400000);
+    const hours = Math.floor((remaining % 86400000) / 3600000);
+    const minutes = Math.floor((remaining % 3600000) / 60000);
+    const seconds = Math.floor((remaining % 60000) / 1000);
+    return days + ' দিন ' + hours + ' ঘণ্টা ' + minutes + ' মিনিট ' + seconds + ' সেকেন্ড';
+}
+async function loadMemberChatRestriction() {
+    const box = document.getElementById('memberChatRestrictionNotice');
+    const input = document.getElementById('memberChatMessageInput');
+    const send = document.getElementById('memberChatSendButton');
+    if (!box) return null;
+    try {
+        const result = await callMemberSession('member-chat-status');
+        const restriction = result.restriction;
+        if (memberChatCountdownTimer) clearInterval(memberChatCountdownTimer);
+        if (!restriction) {
+            box.classList.add('hidden');
+            if (input) input.disabled = false;
+            if (send) send.disabled = false;
+            return null;
+        }
+        const permanent = restriction.restriction_type === 'permanent';
+        box.classList.remove('hidden');
+        const render = () => {
+            const countdown = permanent ? 'স্থায়ীভাবে লক করা হয়েছে' : formatMemberChatCountdown(restriction.ends_at);
+            box.innerHTML = '<div class="font-bold text-rose-700"><i class="fas fa-lock mr-1"></i>আপনার সদস্য চ্যাট বন্ধ রয়েছে</div><p class="mt-2 text-xs text-gray-500">লকের কারণ</p><p class="mt-1 whitespace-pre-wrap break-words">' + memberChatEscape(restriction.reason) + '</p><p class="text-xs text-gray-500 mt-2">চ্যাট চালু হতে বাকি</p><p class="text-lg font-bold text-rose-700 mt-1">' + memberChatEscape(countdown) + '</p>' + (permanent ? '<p class="text-xs text-gray-500 mt-1">এডমিন আনলক না করা পর্যন্ত চ্যাট বন্ধ থাকবে।</p>' : '');
+            if (!permanent && new Date(restriction.ends_at).getTime() <= Date.now()) {
+                clearInterval(memberChatCountdownTimer);
+                loadMemberChatRestriction();
+            }
+        };
+        render();
+        if (!permanent) memberChatCountdownTimer = setInterval(render, 1000);
+        if (input) input.disabled = true;
+        if (send) send.disabled = true;
+        return restriction;
+    } catch (error) {
+        box.classList.remove('hidden');
+        box.textContent = error.message || 'চ্যাটের অবস্থা যাচাই করা যায়নি';
+        if (input) input.disabled = true;
+        if (send) send.disabled = true;
+        return { restriction_check_failed: true };
+    }
+}
+async function searchMemberChatContact() {
+    const input = document.getElementById('memberChatSearchInput');
+    const box = document.getElementById('memberChatSearchResults');
+    const query = input?.value.trim() || '';
+    if (!query) return showToast('সদস্য আইডি বা মোবাইল নম্বর লিখুন', 'error');
+    box.innerHTML = '<p class="text-xs text-gray-500">খোঁজা হচ্ছে...</p>';
+    try {
+        const result = await callMemberSession('member-chat-search', { query });
+        if (!result.members?.length) { box.innerHTML = '<p class="text-xs text-gray-500">কোনো সক্রিয় সদস্য পাওয়া যায়নি।</p>'; return; }
+        box.innerHTML = result.members.map(member => '<button type="button" onclick="openMemberChat(' + JSON.stringify(member.member_id) + ')" class="w-full text-left border rounded-lg p-3 hover:bg-emerald-50"><span class="font-semibold text-sm">' + memberChatEscape(member.full_name) + '</span><span class="block text-xs text-gray-500">' + memberChatEscape(member.member_id) + '</span></button>').join('');
+    } catch (error) { box.innerHTML = '<p class="text-xs text-rose-600">' + memberChatEscape(error.message) + '</p>'; }
+}
+async function openMemberChat(memberId) {
+    try {
+        const result = await callMemberSession('member-chat-open', { member_id: memberId });
+        activeMemberChatId = result.conversation.id;
+        activeMemberChatPeer = result.other_member;
+        document.getElementById('memberChatWindow').classList.remove('hidden');
+        document.getElementById('memberChatPeerName').textContent = result.other_member.full_name;
+        document.getElementById('memberChatPeerId').textContent = result.other_member.member_id;
+        await Promise.all([loadMemberChatMessages(), loadMemberChats(), loadMemberChatRestriction()]);
+        if (memberChatRefreshTimer) clearInterval(memberChatRefreshTimer);
+        memberChatRefreshTimer = setInterval(loadMemberChatMessages, 5000);
+    } catch (error) { showToast(error.message || 'চ্যাট খোলা যায়নি', 'error'); }
+}
+async function loadMemberChatMessages() {
+    if (!activeMemberChatId) return;
+    try {
+        const result = await callMemberSession('member-chat-messages', { conversation_id: activeMemberChatId });
+        const box = document.getElementById('memberChatMessages');
+        box.innerHTML = (result.messages || []).map(message => {
+            const mine = message.sender_member_id === currentUser.id;
+            return '<div class="flex ' + (mine ? 'justify-end' : 'justify-start') + '"><div class="max-w-[85%] rounded-xl px-3 py-2 text-sm ' + (mine ? 'bg-emerald-600 text-white' : 'bg-white border text-gray-800') + '"><p class="whitespace-pre-wrap break-words">' + memberChatEscape(message.message) + '</p><p class="text-[10px] mt-1 ' + (mine ? 'text-emerald-100' : 'text-gray-400') + '">' + memberChatEscape(formatDateTimeBD(message.created_at)) + '</p></div></div>';
+        }).join('') || '<p class="text-xs text-gray-500 text-center">এখনো কোনো বার্তা নেই।</p>';
+        box.scrollTop = box.scrollHeight;
+    } catch (error) { console.warn('Member chat refresh failed:', error); }
+}
+async function loadMemberChats() {
+    const box = document.getElementById('memberChatConversationList');
+    if (!box) return;
+    try {
+        const result = await callMemberSession('member-chat-list');
+        const rows = result.conversations || [];
+        box.innerHTML = rows.map(row => '<button type="button" onclick="openMemberChat(' + JSON.stringify(row.other_member_id) + ')" class="w-full text-left border rounded-lg p-3 hover:bg-emerald-50"><span class="font-semibold text-sm">' + memberChatEscape(row.other_member_name) + '</span><span class="block text-[11px] text-gray-500">' + memberChatEscape(row.other_member_id) + '</span><span class="block text-xs text-gray-600 mt-1 truncate">' + memberChatEscape(row.last_message?.message || 'কথোপকথন শুরু করুন') + '</span></button>').join('') || '<p class="text-xs text-gray-500">এখনো কোনো কথোপকথন নেই।</p>';
+    } catch (error) { box.innerHTML = '<p class="text-xs text-rose-600">' + memberChatEscape(error.message) + '</p>'; }
+}
+async function sendMemberChatMessage(event) {
+    event.preventDefault();
+    if (!activeMemberChatId) return;
+    const input = document.getElementById('memberChatMessageInput');
+    const message = input.value.trim();
+    if (!message) return;
+    const restriction = await loadMemberChatRestriction();
+    if (restriction) return showToast('আপনার চ্যাট লক করা আছে', 'error');
+    try {
+        await callMemberSession('member-chat-send', { conversation_id: activeMemberChatId, message });
+        input.value = '';
+        await Promise.all([loadMemberChatMessages(), loadMemberChats()]);
+    } catch (error) { showToast(error.message || 'বার্তা পাঠানো যায়নি', 'error'); if (error.message?.includes('লক')) await loadMemberChatRestriction(); }
+}
+async function reportMemberChat() {
+    if (!activeMemberChatId || !activeMemberChatPeer) return;
+    const reason = prompt('এই কথোপকথনটি রিপোর্ট করার কারণ লিখুন:');
+    if (!reason || reason.trim().length < 3) return;
+    try {
+        await callMemberSession('member-chat-report', { conversation_id: activeMemberChatId, reported_member_id: activeMemberChatPeer.member_id, reason });
+        showToast('রিপোর্ট এডমিনের কাছে পাঠানো হয়েছে', 'success');
+    } catch (error) { showToast(error.message || 'রিপোর্ট পাঠানো যায়নি', 'error'); }
+}
+document.addEventListener('DOMContentLoaded', () => {
+    setTimeout(() => {
+        if (document.getElementById('memberChatFeature')) {
+            loadMemberChatRestriction();
+            loadMemberChats();
+        }
+    }, 1200);
+});
 
 async function loadComplaintReplies() {
     return loadMemberSupportTickets();
