@@ -856,16 +856,21 @@ Deno.serve(async (req) => {
     if (error) return jsonResponse({ error: "চ্যাট তালিকা লোড করা যায়নি" }, 500, cors);
     const ids = (conversations || []).map((row: any) => row.id);
     const otherIds = [...new Set((conversations || []).map((row: any) => row.member_one_id === memberId ? row.member_two_id : row.member_one_id))];
-    const [{ data: others }, { data: messages }] = await Promise.all([
+    const [{ data: others }, { data: messages }, unreadResults] = await Promise.all([
       otherIds.length ? adminClient.from("members").select("member_id,full_name").in("member_id", otherIds) : Promise.resolve({ data: [] }),
-      ids.length ? adminClient.from("member_chat_messages").select("conversation_id,message,sender_member_id,created_at").in("conversation_id", ids).order("created_at", { ascending: false }).limit(200) : Promise.resolve({ data: [] })
+      ids.length ? adminClient.from("member_chat_messages").select("conversation_id,message,sender_member_id,created_at").in("conversation_id", ids).order("created_at", { ascending: false }).limit(200) : Promise.resolve({ data: [] }),
+      Promise.all((conversations || []).map((row: any) => adminClient.from("member_chat_messages")
+        .select("id", { count: "exact", head: true }).eq("conversation_id", row.id)
+        .neq("sender_member_id", memberId).is("read_at", null)))
     ]);
     const names = new Map((others || []).map((m: any) => [m.member_id, m.full_name]));
     const last = new Map();
     for (const msg of (messages || [])) if (!last.has(msg.conversation_id)) last.set(msg.conversation_id, msg);
+    const unreadCounts = new Map();
+    (conversations || []).forEach((row: any, index: number) => unreadCounts.set(row.id, unreadResults[index]?.count || 0));
     return jsonResponse({ conversations: (conversations || []).map((row: any) => {
       const otherId = row.member_one_id === memberId ? row.member_two_id : row.member_one_id;
-      return { ...row, other_member_id: otherId, other_member_name: names.get(otherId) || "", last_message: last.get(row.id) || null };
+      return { ...row, other_member_id: otherId, other_member_name: names.get(otherId) || "", last_message: last.get(row.id) || null, unread_count: unreadCounts.get(row.id) || 0 };
     }) }, 200, cors);
   }
 
