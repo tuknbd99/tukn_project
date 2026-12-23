@@ -461,6 +461,30 @@
         .tx-print-page .tx-table th, .tx-print-page .tx-table td { border: 1px solid #9ca3af; padding: 4px 5px; text-align: left; vertical-align: top; }
         .tx-print-page .tx-table th { background: #e5e7eb; font-weight: 700; }
         .tx-print-page .tx-empty { text-align: center; padding: 24px 8px; border: 1px dashed #9ca3af; }
+        .loan-tx-page .loan-tx-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 9px; }
+        .loan-tx-page .loan-tx-table th,
+        .loan-tx-page .loan-tx-table td {
+            border: 1px solid #9ca3af;
+            padding: 4px 5px;
+            vertical-align: top;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+        }
+        .loan-tx-page .loan-tx-table th { background: #e5e7eb; font-weight: 700; }
+        .loan-tx-page .loan-tx-table .loan-number { text-align: right; white-space: nowrap; }
+        .loan-tx-page .loan-tx-ref { display: block; margin-top: 2px; font-size: 8px; color: #4b5563; }
+        .loan-tx-page .loan-total-row td { font-weight: 800; border-top: 2px solid #111827; background: #e5e7eb; }
+        .loan-tx-page .loan-words-row td { font-weight: 600; text-align: right; line-height: 1.5; border-bottom: 2px solid #111827; }
+        @media print {
+            .loan-tx-page { page-break-before: always; page-break-inside: auto !important; font-size: 9px !important; }
+            .loan-tx-page .loan-tx-table { font-size: 8px !important; }
+            .loan-tx-page .loan-tx-table thead { display: table-header-group; }
+            .loan-tx-page .loan-tx-table tr { page-break-inside: avoid; }
+            .loan-tx-page .loan-tx-table th,
+            .loan-tx-page .loan-tx-table td { border-color: #000 !important; padding: 3px 4px !important; }
+            .loan-tx-page .loan-tx-table th,
+            .loan-tx-page .loan-total-row td { background: #e5e7eb !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        }
         @media print {
             .tx-print-page { page-break-before: always; page-break-inside: auto !important; font-size: 9px !important; }
             .tx-print-page .tx-table { font-size: 8px !important; }
@@ -959,7 +983,7 @@ async function loadSelectedMembersLoans(client, members) {
     if (loanIds.length) {
         const { data, error } = await client
             .from('loan_payments')
-            .select('id, loan_id, installment_no, emi_amount, late_fee, total_amount, payment_date, approved_at, created_at, transaction_id, payment_method, status')
+            .select('id, loan_id, installment_no, emi_amount, late_fee, total_amount, late_fee_paid, late_fee_collected, payment_date, approved_at, created_at, transaction_id, payment_method, status')
             .in('loan_id', loanIds)
             .ilike('status', 'approved');
         if (error) throw new Error('লোন কিস্তির তথ্য লোড: ' + error.message);
@@ -989,11 +1013,14 @@ async function loadSelectedMembersLoans(client, members) {
         result[memberId].push({
             type: 'লোন পরিশোধ',
             date: payment.payment_date || payment.approved_at || payment.created_at,
-            amount: Number(payment.total_amount ?? payment.emi_amount) || 0,
+            amount: Number(payment.emi_amount) || 0,
+            lateFee: Math.max(
+                Number(payment.late_fee_paid) || 0,
+                Number(payment.late_fee_collected) || 0,
+                Math.max(0, (Number(payment.total_amount) || 0) - (Number(payment.emi_amount) || 0))
+            ),
             details: 'কিস্তি #' + (payment.installment_no || '—') +
-                ' | কিস্তি: ' + (payment.emi_amount ?? '—') +
-                ' | বিলম্ব ফি: ' + (payment.late_fee ?? 0) +
-                (payment.payment_method ? ' | ' + payment.payment_method : ''),
+                (payment.payment_method ? ' | মাধ্যম: ' + payment.payment_method : ''),
             reference: payment.transaction_id || ('PAY-' + payment.id)
         });
     });
@@ -1373,6 +1400,11 @@ function renderMemberLoanPage(member, transactions, filters = {}) {
     const allLoanRows = (transactions || []).filter(t => t.type === 'লোন গ্রহণ' || t.type === 'লোন পরিশোধ');
     const from = filters.from ? new Date(filters.from + 'T00:00:00') : null;
     const to = filters.to ? new Date(filters.to + 'T23:59:59') : null;
+    const englishDigits = value => String(value ?? '').replace(/[০-৯]/g, d => '0123456789'['০১২৩৪৫৬৭৮৯'.indexOf(d)]);
+    const money = value => (Number(value) || 0).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
     let rows = allLoanRows.filter(t => {
         const d = t.date ? new Date(t.date) : null;
         if (d && from && d < from) return false;
@@ -1380,21 +1412,94 @@ function renderMemberLoanPage(member, transactions, filters = {}) {
         if (filters.type === 'loans' && t.type !== 'লোন গ্রহণ') return false;
         if (filters.type === 'repayments' && t.type !== 'লোন পরিশোধ') return false;
         return true;
-    }).sort((a,b) => new Date(a.date || 0) - new Date(b.date || 0));
+    }).sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+
     const loans = rows.filter(t => t.type === 'লোন গ্রহণ');
     const repayments = rows.filter(t => t.type === 'লোন পরিশোধ');
-    const totalLoan = loans.reduce((sum,t) => sum + Number(t.amount || 0), 0);
-    const totalPaid = repayments.reduce((sum,t) => sum + Number(t.amount || 0), 0);
-    const money = n => toBn(Number(n || 0).toFixed(2));
-    const table = rows.length ? `<table class="tx-table"><thead><tr><th>ক্রম</th><th>তারিখ</th><th>বিবরণ</th><th>রেফারেন্স</th><th>লোন গ্রহণ (৳)</th><th>পরিশোধ (৳)</th></tr></thead><tbody>${rows.map((t,i)=>`<tr><td>${toBn(i+1)}</td><td>${escapeHtml(formatTransactionDate(t.date))}</td><td>${escapeHtml(t.details || t.type)}</td><td>${escapeHtml(t.reference || '-')}</td><td style="text-align:right">${t.type === 'লোন গ্রহণ' ? money(t.amount) : '—'}</td><td style="text-align:right">${t.type === 'লোন পরিশোধ' ? money(t.amount) : '—'}</td></tr>`).join('')}</tbody></table>` : '<div class="tx-empty">নির্বাচিত ফিল্টারে কোনো লোন বা পরিশোধের রেকর্ড পাওয়া যায়নি।</div>';
-    const rangeLabel = (filters.from || filters.to) ? ' | সময়: ' + (filters.from || 'শুরু থেকে') + ' — ' + (filters.to || 'বর্তমান') : ' | সময়: সম্পূর্ণ';
-    return `<div class="print-page tx-print-page">
-        <div class="doc-header"><img src="images/logo.png" alt="Logo"><div style="flex:1"><div class="org-name">ত্বলাবা-উলামা কল্যাণ নেটওয়ার্ক বাংলাদেশ</div><div class="org-sub">সদস্যের লোন গ্রহণ ও পরিশোধ বিবরণী</div></div><div style="text-align:right;font-size:10px">প্রিন্ট: ${formatDate(new Date().toISOString())}</div></div>
+    const totalLoan = loans.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const totalEmiPaid = repayments.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const totalLateFee = repayments.reduce((sum, t) => sum + Number(t.lateFee || 0), 0);
+    const totalPaid = totalEmiPaid + totalLateFee;
+
+    const table = rows.length ? `<table class="loan-tx-table">
+        <colgroup>
+            <col style="width:0.5in">
+            <col style="width:1in">
+            <col>
+            <col style="width:0.75in">
+            <col style="width:1.5in">
+            <col style="width:1.5in">
+        </colgroup>
+        <thead>
+            <tr>
+                <th>ক্রমিক</th>
+                <th>তারিখ</th>
+                <th>বিবরণ</th>
+                <th>বিলম্ব ফি (৳)</th>
+                <th>লোন গ্রহণ (৳)</th>
+                <th>লোন পরিশোধ (৳)</th>
+            </tr>
+        </thead>
+        <tbody>
+            ${rows.map((t, i) => {
+                const detail = escapeHtml(englishDigits(t.details || t.type));
+                const reference = escapeHtml(englishDigits(t.reference || '-'));
+                const lateFee = t.type === 'লোন পরিশোধ' ? Number(t.lateFee || 0) : 0;
+                return `<tr>
+                    <td>${i + 1}</td>
+                    <td>${escapeHtml(formatTransactionDate(t.date))}</td>
+                    <td class="loan-detail">${detail}<span class="loan-tx-ref">রেফারেন্স: ${reference}</span></td>
+                    <td class="loan-number">${lateFee ? money(lateFee) : '—'}</td>
+                    <td class="loan-number">${t.type === 'লোন গ্রহণ' ? money(t.amount) : '—'}</td>
+                    <td class="loan-number">${t.type === 'লোন পরিশোধ' ? money(t.amount) : '—'}</td>
+                </tr>`;
+            }).join('')}
+        </tbody>
+        <tfoot>
+            <tr class="loan-total-row">
+                <td colspan="3">সর্বমোট</td>
+                <td class="loan-number">${money(totalLateFee)}</td>
+                <td class="loan-number">${money(totalLoan)}</td>
+                <td class="loan-number">${money(totalEmiPaid)}</td>
+            </tr>
+            <tr class="loan-words-row">
+                <td colspan="6">
+                    <div><strong>লোন গ্রহণ কথায়:</strong> ${banglaCurrencyWords(totalLoan)}</div>
+                    <div><strong>বিলম্ব ফি কথায়:</strong> ${banglaCurrencyWords(totalLateFee)}</div>
+                    <div><strong>লোন পরিশোধ কথায়:</strong> ${banglaCurrencyWords(totalEmiPaid)}</div>
+                    <div><strong>সর্বমোট আদায় (কিস্তি + বিলম্ব ফি):</strong> ${money(totalPaid)} টাকা — ${banglaCurrencyWords(totalPaid)}</div>
+                </td>
+            </tr>
+        </tfoot>
+    </table>` : '<div class="tx-empty">নির্বাচিত ফিল্টারে কোনো লোন বা পরিশোধের রেকর্ড পাওয়া যায়নি।</div>';
+
+    const rangeLabel = (filters.from || filters.to)
+        ? ' | সময়: ' + (filters.from || 'শুরু থেকে') + ' — ' + (filters.to || 'বর্তমান')
+        : ' | সময়: সম্পূর্ণ';
+    return `<div class="print-page tx-print-page loan-tx-page">
+        <div class="doc-header">
+            <img src="images/logo.png" alt="Logo">
+            <div style="flex:1">
+                <div class="org-name">ত্বলাবা-উলামা কল্যাণ নেটওয়ার্ক বাংলাদেশ</div>
+                <div class="org-sub">সদস্যের লোন গ্রহণ ও পরিশোধ বিবরণী</div>
+            </div>
+            <div style="text-align:right;font-size:10px">প্রিন্ট: ${formatTransactionDate(new Date().toISOString())}</div>
+        </div>
         <div class="doc-title">লোন গ্রহণ ও পরিশোধের বিস্তারিত বিবরণী</div>
-        <div class="tx-member-meta">নাম: ${escapeHtml(member.full_name || '—')} | আইডি: ${escapeHtml(member.member_id || '—')} | মোবাইল: ${escapeHtml(member.mobile || '—')}${escapeHtml(rangeLabel)}</div>
-        <div class="tx-summary"><div><strong>লোন গ্রহণ</strong><br>${money(loans.length)} টি / ${money(totalLoan)} টাকা</div><div><strong>পরিশোধের রেকর্ড</strong><br>${money(repayments.length)} টি</div><div><strong>মোট পরিশোধ</strong><br>${money(totalPaid)} টাকা</div></div>
+        <div class="tx-member-meta">
+            নাম: ${escapeHtml(member.full_name || '—')} |
+            আইডি: ${escapeHtml(englishDigits(member.member_id || '—'))} |
+            মোবাইল: ${escapeHtml(englishDigits(member.mobile || '—'))}${escapeHtml(rangeLabel)}
+        </div>
+        <div class="tx-summary">
+            <div><strong>লোন গ্রহণ</strong><br>${loans.length} টি / ${money(totalLoan)} টাকা</div>
+            <div><strong>পরিশোধের রেকর্ড</strong><br>${repayments.length} টি</div>
+            <div><strong>মোট কিস্তি পরিশোধ</strong><br>${money(totalEmiPaid)} টাকা</div>
+            <div><strong>মোট বিলম্ব ফি</strong><br>${money(totalLateFee)} টাকা</div>
+            <div><strong>সর্বমোট আদায়</strong><br>${money(totalPaid)} টাকা</div>
+        </div>
         ${table}
-        <div class="footer-note">এই বিবরণীতে অনুমোদিত লোন ও অনুমোদিত কিস্তির রেকর্ড দেখানো হয়েছে। বকেয়া নির্ধারণের জন্য প্রতিটি লোনের মোট পরিশোধযোগ্য অঙ্ক ও তার নিজস্ব কিস্তির হিসাব যাচাই করুন।</div>
+        <div class="footer-note">এই বিবরণীতে অনুমোদিত লোন ও অনুমোদিত কিস্তির রেকর্ড দেখানো হয়েছে। বিলম্ব ফি আলাদা দেখানো হয়েছে এবং কিস্তির অঙ্কের সঙ্গে মেশানো হয়নি।</div>
     </div>`;
 }
 
