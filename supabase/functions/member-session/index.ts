@@ -698,6 +698,82 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Unsupported admin book-payment action" }, 400, cors);
   }
 
+
+  // Admin-only member-chat moderation. Access is checked against the active admin row.
+  if (typeof body.action === "string" && body.action.startsWith("admin-member-chat-")) {
+    const authorization = req.headers.get("Authorization") || "";
+    const accessToken = authorization.replace(/^Bearer\\s+/i, "").trim();
+    if (!accessToken) return jsonResponse({ error: "এডমিন সেশন পাওয়া যায়নি" }, 401, cors);
+    const { data: authResult, error: authError } = await adminClient.auth.getUser(accessToken);
+    const authUser = authResult?.user;
+    if (authError || !authUser) return jsonResponse({ error: "এডমিন পরিচয় যাচাই করা যায়নি" }, 401, cors);
+    const { data: admin, error: adminError } = await adminClient.from("admins")
+      .select("auth_user_id,full_name,username,role,status,permissions")
+      .eq("auth_user_id", authUser.id).maybeSingle();
+    if (adminError || !admin || admin.status !== "active") return jsonResponse({ error: "সক্রিয় এডমিন অ্যাকাউন্ট প্রয়োজন" }, 403, cors);
+    const role = String(admin.role || "").toLowerCase();
+    const isSuperAdmin = ["super_admin", "superadmin", "সুপার অ্যাডমিন", "সুপার এডমিন"].includes(role);
+    const permissions = admin.permissions && typeof admin.permissions === "object" ? admin.permissions : {};
+    if (!isSuperAdmin && permissions.members !== true) return jsonResponse({ error: "সদস্য ব্যবস্থাপনার অনুমতি প্রয়োজন" }, 403, cors);
+    const adminName = String(admin.full_name || admin.username || "এডমিন");
+
+    if (body.action === "admin-member-chat-restriction-set") {
+      const targetId = typeof body.member_id === "string" ? body.member_id.trim() : "";
+      const type = body.restriction_type === "permanent" ? "permanent" : "temporary";
+      const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 1000) : "";
+      const endsAt = type === "temporary" && typeof body.ends_at === "string" ? body.ends_at : null;
+      if (!targetId || reason.length < 3 || (type === "temporary" && (!endsAt || !Number.isFinite(Date.parse(endsAt)) || Date.parse(endsAt) <= Date.now()))) {
+        return jsonResponse({ error: "সদস্য, লকের কারণ ও সঠিক মেয়াদ দিন" }, 400, cors);
+      }
+      const { data: target, error: targetError } = await adminClient.from("members")
+        .select("member_id,status").eq("member_id", targetId).maybeSingle();
+      if (targetError || !target || !["active", "approved"].includes(target.status)) return jsonResponse({ error: "সক্রিয় সদস্য পাওয়া যায়নি" }, 404, cors);
+      const now = new Date().toISOString();
+      await adminClient.from("member_chat_restrictions").update({
+        active: false, lifted_by: adminName, lifted_at: now, lift_reason: "নতুন নিষেধাজ্ঞা দ্বারা প্রতিস্থাপিত"
+      }).eq("member_id", targetId).eq("active", true);
+      const { data: restriction, error } = await adminClient.from("member_chat_restrictions").insert({
+        member_id: targetId, restriction_type: type, reason, starts_at: now,
+        ends_at: type === "temporary" ? endsAt : null, active: true, created_by: adminName
+      }).select("*").single();
+      if (error) {
+        console.error("Chat restriction create failed:", error.message);
+        return jsonResponse({ error: "চ্যাট লক সংরক্ষণ করা যায়নি" }, 500, cors);
+      }
+      return jsonResponse({ success: true, restriction }, 200, cors);
+    }
+
+    if (body.action === "admin-member-chat-restriction-lift") {
+      const restrictionId = Number(body.restriction_id);
+      const liftReason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : "এডমিন কর্তৃক আনলক";
+      if (!Number.isInteger(restrictionId) || restrictionId <= 0) return jsonResponse({ error: "লক আইডি সঠিক নয়" }, 400, cors);
+      const { data, error } = await adminClient.from("member_chat_restrictions")
+        .update({ active: false, lifted_by: adminName, lifted_at: new Date().toISOString(), lift_reason: liftReason })
+        .eq("id", restrictionId).eq("active", true).select("id");
+      if (error) return jsonResponse({ error: "চ্যাট আনলক করা যায়নি" }, 500, cors);
+      if (!data?.length) return jsonResponse({ error: "সক্রিয় লকটি পাওয়া যায়নি" }, 404, cors);
+      return jsonResponse({ success: true }, 200, cors);
+    }
+
+    if (body.action === "admin-member-chat-restrictions-list") {
+      const { data, error } = await adminClient.from("member_chat_restrictions")
+        .select("*").eq("active", true).order("created_at", { ascending: false }).limit(300);
+      if (error) return jsonResponse({ error: "লক তালিকা লোড করা যায়নি" }, 500, cors);
+      const ids = [...new Set((data || []).map((row: any) => row.member_id))];
+      const { data: members } = ids.length ? await adminClient.from("members").select("member_id,full_name").in("member_id", ids) : { data: [] };
+      const names = new Map((members || []).map((m: any) => [m.member_id, m.full_name]));
+      return jsonResponse({ restrictions: (data || []).map((row: any) => ({ ...row, member_name: names.get(row.member_id) || "" })) }, 200, cors);
+    }
+
+    if (body.action === "admin-member-chat-reports-list") {
+      const { data, error } = await adminClient.from("member_chat_reports")
+        .select("*").order("created_at", { ascending: false }).limit(200);
+      if (error) return jsonResponse({ error: "রিপোর্ট তালিকা লোড করা যায়নি" }, 500, cors);
+      return jsonResponse({ reports: data || [] }, 200, cors);
+    }
+    return jsonResponse({ error: "Unsupported admin member-chat action" }, 400, cors);
+  }
+
   // Every action below requires a valid server-signed member token.
   const token = req.headers.get("x-member-session") || "";
   const memberId = await verifyToken(token, signingSecret);
@@ -715,6 +791,135 @@ Deno.serve(async (req) => {
   }
   if (!member || (member.status !== "active" && member.status !== "approved")) {
     return jsonResponse({ error: "Member is not active" }, 403, cors);
+  }
+
+
+  // Member-to-member private chat. All reads/writes stay server-side behind the signed member session.
+  const getChatRestriction = async () => {
+    const { data: rows, error } = await adminClient.from("member_chat_restrictions")
+      .select("*").eq("member_id", memberId).eq("active", true).order("created_at", { ascending: false }).limit(10);
+    if (error) throw error;
+    const now = Date.now();
+    const active = (rows || []).find((row: any) => row.restriction_type === "permanent" ||
+      (row.ends_at && Date.parse(row.ends_at) > now));
+    for (const row of (rows || [])) {
+      if (row.restriction_type === "temporary" && row.ends_at && Date.parse(row.ends_at) <= now) {
+        await adminClient.from("member_chat_restrictions").update({
+          active: false, lifted_at: new Date().toISOString(), lift_reason: "নির্ধারিত মেয়াদ শেষ"
+        }).eq("id", row.id).eq("active", true);
+      }
+    }
+    return active || null;
+  };
+
+  if (body.action === "member-chat-status") {
+    try {
+      const restriction = await getChatRestriction();
+      return jsonResponse({ restriction }, 200, cors);
+    } catch (error) {
+      return jsonResponse({ error: "চ্যাটের অবস্থা যাচাই করা যায়নি" }, 500, cors);
+    }
+  }
+
+  if (body.action === "member-chat-search") {
+    const term = typeof body.query === "string" ? body.query.trim() : "";
+    if (!term || term.length > 100) return jsonResponse({ error: "সদস্য আইডি বা মোবাইল নম্বর লিখুন" }, 400, cors);
+    let query = adminClient.from("members").select("member_id,full_name,status").in("status", ["active", "approved"]).limit(5);
+    const digits = term.replace(/[০-৯]/g, (d) => String("০১২৩৪৫৬৭৮৯".indexOf(d))).replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/\\D/g, "");
+    if (/^[A-Za-z0-9_-]{3,60}$/.test(term) && !/^\\d+$/.test(term)) query = query.eq("member_id", term);
+    else if (digits.length >= 10 && digits.length <= 14) query = query.ilike("mobile", "%" + digits.slice(-10));
+    else return jsonResponse({ error: "সঠিক সদস্য আইডি অথবা পূর্ণ মোবাইল নম্বর দিন" }, 400, cors);
+    const { data, error } = await query;
+    if (error) return jsonResponse({ error: "সদস্য খুঁজে পাওয়া যায়নি" }, 500, cors);
+    const results = (data || []).filter((row: any) => row.member_id !== memberId).map((row: any) => ({ member_id: row.member_id, full_name: row.full_name }));
+    return jsonResponse({ members: results }, 200, cors);
+  }
+
+  if (body.action === "member-chat-open") {
+    const otherId = typeof body.member_id === "string" ? body.member_id.trim() : "";
+    if (!otherId || otherId === memberId) return jsonResponse({ error: "অন্য সদস্যের সঠিক আইডি দিন" }, 400, cors);
+    const { data: other, error: otherError } = await adminClient.from("members")
+      .select("member_id,full_name,status").eq("member_id", otherId).in("status", ["active", "approved"]).maybeSingle();
+    if (otherError || !other) return jsonResponse({ error: "সক্রিয় সদস্য পাওয়া যায়নি" }, 404, cors);
+    const pair = [memberId, otherId].sort();
+    const { data: conversation, error } = await adminClient.from("member_chat_conversations")
+      .upsert({ member_one_id: pair[0], member_two_id: pair[1], updated_at: new Date().toISOString(), is_active: true },
+        { onConflict: "member_one_id,member_two_id" }).select("*").single();
+    if (error) return jsonResponse({ error: "চ্যাট খোলা যায়নি" }, 500, cors);
+    return jsonResponse({ conversation, other_member: { member_id: other.member_id, full_name: other.full_name } }, 200, cors);
+  }
+
+  if (body.action === "member-chat-list") {
+    const { data: conversations, error } = await adminClient.from("member_chat_conversations")
+      .select("*").or("member_one_id.eq." + memberId + ",member_two_id.eq." + memberId)
+      .order("updated_at", { ascending: false }).limit(50);
+    if (error) return jsonResponse({ error: "চ্যাট তালিকা লোড করা যায়নি" }, 500, cors);
+    const ids = (conversations || []).map((row: any) => row.id);
+    const otherIds = [...new Set((conversations || []).map((row: any) => row.member_one_id === memberId ? row.member_two_id : row.member_one_id))];
+    const [{ data: others }, { data: messages }] = await Promise.all([
+      otherIds.length ? adminClient.from("members").select("member_id,full_name").in("member_id", otherIds) : Promise.resolve({ data: [] }),
+      ids.length ? adminClient.from("member_chat_messages").select("conversation_id,message,sender_member_id,created_at").in("conversation_id", ids).order("created_at", { ascending: false }).limit(200) : Promise.resolve({ data: [] })
+    ]);
+    const names = new Map((others || []).map((m: any) => [m.member_id, m.full_name]));
+    const last = new Map();
+    for (const msg of (messages || [])) if (!last.has(msg.conversation_id)) last.set(msg.conversation_id, msg);
+    return jsonResponse({ conversations: (conversations || []).map((row: any) => {
+      const otherId = row.member_one_id === memberId ? row.member_two_id : row.member_one_id;
+      return { ...row, other_member_id: otherId, other_member_name: names.get(otherId) || "", last_message: last.get(row.id) || null };
+    }) }, 200, cors);
+  }
+
+  if (body.action === "member-chat-messages") {
+    const conversationId = Number(body.conversation_id);
+    if (!Number.isInteger(conversationId) || conversationId <= 0) return jsonResponse({ error: "চ্যাট আইডি সঠিক নয়" }, 400, cors);
+    const { data: conversation, error: convError } = await adminClient.from("member_chat_conversations")
+      .select("*").eq("id", conversationId).or("member_one_id.eq." + memberId + ",member_two_id.eq." + memberId).maybeSingle();
+    if (convError || !conversation) return jsonResponse({ error: "চ্যাট পাওয়া যায়নি" }, 404, cors);
+    const { data, error } = await adminClient.from("member_chat_messages")
+      .select("id,sender_member_id,message,created_at,read_at").eq("conversation_id", conversationId)
+      .order("created_at", { ascending: true }).limit(300);
+    if (error) return jsonResponse({ error: "বার্তা লোড করা যায়নি" }, 500, cors);
+    await adminClient.from("member_chat_messages").update({ read_at: new Date().toISOString() })
+      .eq("conversation_id", conversationId).neq("sender_member_id", memberId).is("read_at", null);
+    return jsonResponse({ messages: data || [] }, 200, cors);
+  }
+
+  if (body.action === "member-chat-send") {
+    const restriction = await getChatRestriction();
+    if (restriction) return jsonResponse({ error: "আপনার চ্যাট সাময়িকভাবে বন্ধ রয়েছে", restriction }, 423, cors);
+    const conversationId = Number(body.conversation_id);
+    const message = typeof body.message === "string" ? body.message.trim().slice(0, 3000) : "";
+    if (!Number.isInteger(conversationId) || conversationId <= 0 || !message) return jsonResponse({ error: "বার্তা লিখুন" }, 400, cors);
+    const { data: conversation, error: convError } = await adminClient.from("member_chat_conversations")
+      .select("id,member_one_id,member_two_id").eq("id", conversationId)
+      .or("member_one_id.eq." + memberId + ",member_two_id.eq." + memberId).maybeSingle();
+    if (convError || !conversation) return jsonResponse({ error: "চ্যাট পাওয়া যায়নি" }, 404, cors);
+    const { count, error: rateError } = await adminClient.from("member_chat_messages")
+      .select("id", { count: "exact", head: true }).eq("sender_member_id", memberId)
+      .gte("created_at", new Date(Date.now() - 60000).toISOString());
+    if (rateError) return jsonResponse({ error: "বার্তা পাঠানোর সীমা যাচাই করা যায়নি" }, 500, cors);
+    if ((count || 0) >= 15) return jsonResponse({ error: "এক মিনিটে সর্বোচ্চ ১৫টি বার্তা পাঠানো যাবে" }, 429, cors);
+    const { data: sent, error } = await adminClient.from("member_chat_messages")
+      .insert({ conversation_id: conversationId, sender_member_id: memberId, message })
+      .select("id,sender_member_id,message,created_at").single();
+    if (error) return jsonResponse({ error: "বার্তা পাঠানো যায়নি" }, 500, cors);
+    await adminClient.from("member_chat_conversations").update({ updated_at: new Date().toISOString() }).eq("id", conversationId);
+    return jsonResponse({ success: true, message: sent }, 201, cors);
+  }
+
+  if (body.action === "member-chat-report") {
+    const conversationId = Number(body.conversation_id);
+    const reportedId = typeof body.reported_member_id === "string" ? body.reported_member_id.trim() : "";
+    const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 1000) : "";
+    if (!Number.isInteger(conversationId) || !reportedId || reason.length < 3) return jsonResponse({ error: "রিপোর্টের কারণ লিখুন" }, 400, cors);
+    const { data: conversation } = await adminClient.from("member_chat_conversations").select("id,member_one_id,member_two_id")
+      .eq("id", conversationId).or("member_one_id.eq." + memberId + ",member_two_id.eq." + memberId).maybeSingle();
+    if (!conversation || ![conversation.member_one_id, conversation.member_two_id].includes(reportedId) || reportedId === memberId) return jsonResponse({ error: "রিপোর্টের তথ্য সঠিক নয়" }, 403, cors);
+    const { error } = await adminClient.from("member_chat_reports").insert({
+      conversation_id: conversationId, reporter_member_id: memberId, reported_member_id: reportedId, reason
+    });
+    if (error) return jsonResponse({ error: "রিপোর্ট জমা দেওয়া যায়নি" }, 500, cors);
+    return jsonResponse({ success: true }, 201, cors);
   }
 
   if (body.action === "support-ticket-create") {
