@@ -816,32 +816,8 @@ async function init() {
         if (error) throw error;
         allMembers = members || [];
 
-        // ✅ transactions থেকে মোট সঞ্চয় হিসাব
-        try {
-            const { data: txns, error: txErr } = await client
-                .from('transactions')
-                .select('member_id, amount, type, status');
-            
-            if (!txErr && txns) {
-                const savingsMap = {};
-                txns.forEach(t => {
-                    if (t.type === 'savings' || t.type === 'deposit') {
-                        if (String(t.status || '').trim().toLowerCase() === 'approved') {
-                            const amt = parseFloat(t.amount) || 0;
-                            savingsMap[t.member_id] = (savingsMap[t.member_id] || 0) + amt;
-                        }
-                    }
-                });
-                allMembers.forEach(m => {
-                    m.actual_savings = savingsMap[m.member_id] || 0;
-                });
-                console.log('✅ Transactions থেকে সঞ্চয় হিসাব সম্পন্ন');
-            } else if (txErr) {
-                console.warn('⚠️ Transactions লোড ব্যর্থ:', txErr.message);
-            }
-        } catch(e) {
-            console.warn('⚠️ Transactions লোড exception:', e);
-        }
+        // transactions টেবিলে member_id নেই; সদস্যভিত্তিক সঞ্চয়ের জন্য members টেবিলের
+        // বিদ্যমান total_savings/savings_balance ব্যবহার হবে। এখানে কোনো হিসাব overwrite করা হবে না.
 
         filteredMembers = [...allMembers];
         renderMemberList();
@@ -999,10 +975,16 @@ async function loadSelectedMembersTransactions(client, members) {
         // ফান্ড ট্রান্সফার: প্রেরক ও প্রাপক উভয় দিক থেকে রেকর্ড সংগ্রহ
         fetchAllTransactionPages(() => client.from('fund_transfers').select('*').in('sender_id', memberIds)),
         fetchAllTransactionPages(() => client.from('fund_transfers').select('*').in('receiver_id', memberIds)),
-        // অনুমোদিত লোন ও কিস্তি—শুধু নির্বাচিত সদস্যদের জন্য
-        fetchAllTransactionPages(() => client.from('loan_applications').select('*').in('member_id', memberIds).eq('status', 'approved')),
-        fetchAllTransactionPages(() => client.from('loan_payments').select('*').in('member_id', memberIds).eq('status', 'approved'))
+        // অনুমোদিত লোন—loan_applications.member_id হলো সদস্যের টেক্সট আইডি।
+        fetchAllTransactionPages(() => client.from('loan_applications').select('*').in('member_id', memberIds).eq('status', 'approved'))
     ]);
+
+    // loan_payments.member_id হলো BIGINT এবং এটি সদস্যের TUKN-C... আইডি নয়।
+    // নিরাপদ সংযোগ হলো loan_payments.loan_id -> loan_applications.id।
+    const approvedLoanIds = queries[7].map(l => l.id).filter(id => id !== null && id !== undefined);
+    queries[8] = approvedLoanIds.length
+        ? await fetchAllTransactionPages(() => client.from('loan_payments').select('*').in('loan_id', approvedLoanIds).eq('status', 'approved'))
+        : [];
 
     const add = (memberId, item) => {
         if (memberId && result[memberId] && item.approved === true) {
@@ -1106,13 +1088,14 @@ async function loadSelectedMembersTransactions(client, members) {
     });
 
     queries[7].forEach(l => add(l.member_id, {
-        approved: true, date: l.approved_at || l.submitted_at || l.created_at,
+        approved: true, date: l.approved_at || l.date || l.submitted_at,
         type: 'লোন গ্রহণ', amount: Number(l.amount) || 0, direction: 'লোন',
         details: (l.loan_type || 'সাধারণ লোন') + ' | মেয়াদ: ' + (l.duration_months || '-') + ' মাস | মোট পরিশোধযোগ্য: ' + (l.total_payable ?? '-'),
         method: '-', reference: l.application_no || ('LOAN-' + l.id),
         status: 'অনুমোদিত', source: 'লোন'
     }));
-    queries[8].forEach(p => add(p.member_id, {
+    const loanMemberById = Object.fromEntries(queries[7].map(l => [String(l.id), l.member_id]));
+    queries[8].forEach(p => add(loanMemberById[String(p.loan_id)], {
         approved: true, date: p.payment_date || p.approved_at || p.created_at,
         type: 'লোন পরিশোধ', amount: Number(p.total_amount ?? p.emi_amount) || 0, direction: 'পরিশোধ',
         details: 'কিস্তি #' + (p.installment_no || '-') + (p.payment_method ? ' | ' + p.payment_method : ''),
