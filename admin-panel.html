@@ -6419,6 +6419,34 @@ body.dark-mode .all-clear-box p {
                 <div class="text-center text-gray-500 py-5">সদস্যের আবেদন লোড হচ্ছে...</div>
             </div>
         </section>
+        <section class="mt-4 rounded-xl border border-amber-200 bg-white shadow-sm overflow-hidden">
+            <div class="px-4 py-3 bg-amber-50 border-b border-amber-100">
+                <h3 class="font-bold text-gray-800"><i class="fas fa-user-lock mr-2 text-amber-700"></i>সদস্য চ্যাট নিয়ন্ত্রণ</h3>
+                <p class="text-xs text-gray-500 mt-1">সাময়িক/স্থায়ী লক, লকের কারণ, মেয়াদ ও রিপোর্ট ব্যবস্থাপনা।</p>
+            </div>
+            <div class="p-3 sm:p-4 space-y-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input id="adminChatMemberSearch" class="border rounded-lg p-2 text-sm" placeholder="সদস্য আইডি বা মোবাইল নম্বর">
+                    <select id="adminChatRestrictionType" class="border rounded-lg p-2 text-sm" onchange="toggleAdminChatExpiry()">
+                        <option value="temporary">নির্দিষ্ট মেয়াদের জন্য লক</option>
+                        <option value="permanent">স্থায়ীভাবে লক</option>
+                    </select>
+                    <input id="adminChatRestrictionReason" class="border rounded-lg p-2 text-sm sm:col-span-2" maxlength="1000" placeholder="লকের কারণ লিখুন (আবশ্যক)">
+                    <label id="adminChatExpiryWrap" class="text-xs text-gray-600 sm:col-span-2">লক শেষ হবে
+                        <input id="adminChatRestrictionEndsAt" type="datetime-local" class="border rounded-lg p-2 text-sm w-full mt-1">
+                    </label>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" onclick="createAdminMemberChatRestriction()" class="btn btn-warning text-sm"><i class="fas fa-lock mr-1"></i>চ্যাট লক করুন</button>
+                    <button type="button" onclick="loadAdminMemberChatModeration()" class="btn btn-info text-sm"><i class="fas fa-sync-alt mr-1"></i>তালিকা রিফ্রেশ</button>
+                </div>
+                <div id="adminMemberChatRestrictionList" class="space-y-2"><p class="text-xs text-gray-500">সক্রিয় লক লোড হচ্ছে...</p></div>
+                <div class="border-t pt-3">
+                    <h4 class="font-semibold text-sm text-gray-800 mb-2">সদস্যদের চ্যাট রিপোর্ট</h4>
+                    <div id="adminMemberChatReports" class="space-y-2"><p class="text-xs text-gray-500">রিপোর্ট লোড হচ্ছে...</p></div>
+                </div>
+            </div>
+        </section>
     </div>
 </div>
 
@@ -19278,6 +19306,89 @@ async function resetAdminPassword(adminId, adminName) {
     window.saveSupportTicketReply = saveSupportTicketReply;
     window.completeSupportTicket = completeSupportTicket;
     window.reopenSupportTicket = reopenSupportTicket;
+
+    function toggleAdminChatExpiry() {
+        const permanent = document.getElementById('adminChatRestrictionType')?.value === 'permanent';
+        const wrap = document.getElementById('adminChatExpiryWrap');
+        const input = document.getElementById('adminChatRestrictionEndsAt');
+        if (wrap) wrap.style.display = permanent ? 'none' : 'block';
+        if (input) input.required = !permanent;
+    }
+    async function adminMemberChatCall(action, payload = {}) {
+        const client = initSupabaseClient();
+        if (!client) throw new Error('Supabase সংযোগ পাওয়া যায়নি');
+        const { data, error } = await client.functions.invoke('member-session', { body: { action, ...payload } });
+        if (error) {
+            let message = error.message || 'অনুরোধ ব্যর্থ হয়েছে';
+            try { const body = await error.context?.json?.(); if (body?.error) message = body.error; } catch (_) {}
+            throw new Error(message);
+        }
+        if (data?.error) throw new Error(data.error);
+        return data || {};
+    }
+    async function createAdminMemberChatRestriction() {
+        const query = document.getElementById('adminChatMemberSearch')?.value.trim() || '';
+        const type = document.getElementById('adminChatRestrictionType')?.value || 'temporary';
+        const reason = document.getElementById('adminChatRestrictionReason')?.value.trim() || '';
+        if (!query || reason.length < 3) return alert('সদস্য আইডি/মোবাইল ও লকের কারণ লিখুন।');
+        const client = initSupabaseClient();
+        if (!client) return alert('Supabase সংযোগ পাওয়া যায়নি');
+        try {
+            let memberQuery = client.from('members').select('member_id,full_name');
+            memberQuery = /^01[3-9]\\d{8}$/.test(query) ? memberQuery.eq('mobile', query) : memberQuery.eq('member_id', query);
+            const { data: member, error } = await memberQuery.maybeSingle();
+            if (error || !member) throw new Error('সদস্য পাওয়া যায়নি। সঠিক আইডি বা মোবাইল নম্বর দিন।');
+            let endsAt = null;
+            if (type === 'temporary') {
+                const raw = document.getElementById('adminChatRestrictionEndsAt')?.value || '';
+                if (!raw || new Date(raw).getTime() <= Date.now()) throw new Error('ভবিষ্যতের লক শেষ হওয়ার তারিখ ও সময় দিন।');
+                endsAt = new Date(raw).toISOString();
+            }
+            await adminMemberChatCall('admin-member-chat-restriction-set', { member_id: member.member_id, restriction_type: type, reason, ends_at: endsAt });
+            if (typeof showToast === 'function') showToast(member.full_name + ' - চ্যাট লক করা হয়েছে', 'success');
+            document.getElementById('adminChatRestrictionReason').value = '';
+            await loadAdminMemberChatModeration();
+        } catch (error) { alert(error.message || 'চ্যাট লক করা যায়নি'); }
+    }
+    async function liftAdminMemberChatRestriction(id) {
+        if (!confirm('এই সদস্যের চ্যাট লক তুলে দেবেন?')) return;
+        try {
+            await adminMemberChatCall('admin-member-chat-restriction-lift', { restriction_id: Number(id), reason: 'এডমিন কর্তৃক আনলক' });
+            await loadAdminMemberChatModeration();
+            if (typeof showToast === 'function') showToast('চ্যাট আনলক করা হয়েছে', 'success');
+        } catch (error) { alert(error.message || 'আনলক করা যায়নি'); }
+    }
+    async function loadAdminMemberChatModeration() {
+        const list = document.getElementById('adminMemberChatRestrictionList');
+        const reportsBox = document.getElementById('adminMemberChatReports');
+        if (!list || !reportsBox) return;
+        try {
+            const [restrictionResult, reportResult] = await Promise.all([
+                adminMemberChatCall('admin-member-chat-restrictions-list'),
+                adminMemberChatCall('admin-member-chat-reports-list')
+            ]);
+            const now = Date.now();
+            list.innerHTML = (restrictionResult.restrictions || []).map(row => {
+                const permanent = row.restriction_type === 'permanent';
+                const remaining = permanent ? 'স্থায়ী লক' : (new Date(row.ends_at).getTime() > now ? new Date(row.ends_at).toLocaleString('bn-BD') + ' পর্যন্ত' : 'মেয়াদ শেষ');
+                return '<article class="border rounded-lg p-3 flex flex-wrap items-center justify-between gap-2"><div class="min-w-0"><p class="font-semibold text-sm">' + escapeSupportTicketHtml(row.member_name || row.member_id) + ' · ' + escapeSupportTicketHtml(row.member_id) + '</p><p class="text-xs text-rose-700 mt-1">' + escapeSupportTicketHtml(row.reason) + '</p><p class="text-[11px] text-gray-500 mt-1">' + remaining + ' · ' + escapeSupportTicketHtml(row.created_by) + '</p></div><button type="button" onclick="liftAdminMemberChatRestriction(' + Number(row.id) + ')" class="btn btn-success text-xs">আনলক</button></article>';
+            }).join('') || '<p class="text-xs text-gray-500">বর্তমানে কোনো সক্রিয় চ্যাট লক নেই।</p>';
+            reportsBox.innerHTML = (reportResult.reports || []).map(row => '<article class="border rounded-lg p-3"><p class="text-xs font-semibold">রিপোর্ট #' + Number(row.id) + ' · ' + escapeSupportTicketHtml(row.status) + '</p><p class="text-sm mt-1">' + escapeSupportTicketHtml(row.reason) + '</p><p class="text-[11px] text-gray-500 mt-1">রিপোর্টকারী: ' + escapeSupportTicketHtml(row.reporter_member_id) + ' · অভিযুক্ত: ' + escapeSupportTicketHtml(row.reported_member_id) + '</p></article>').join('') || '<p class="text-xs text-gray-500">এখনো কোনো রিপোর্ট নেই।</p>';
+        } catch (error) {
+            list.innerHTML = '<p class="text-xs text-rose-600">' + escapeSupportTicketHtml(error.message) + '</p>';
+            reportsBox.innerHTML = '<p class="text-xs text-rose-600">রিপোর্ট লোড করা যায়নি।</p>';
+        }
+    }
+    window.toggleAdminChatExpiry = toggleAdminChatExpiry;
+    window.createAdminMemberChatRestriction = createAdminMemberChatRestriction;
+    window.liftAdminMemberChatRestriction = liftAdminMemberChatRestriction;
+    window.loadAdminMemberChatModeration = loadAdminMemberChatModeration;
+    document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
+        if (document.getElementById('adminMemberChatRestrictionList')) {
+            toggleAdminChatExpiry();
+            loadAdminMemberChatModeration();
+        }
+    }, 1800));
 
     function loadWelfareSettings() {
         const settings = JSON.parse(localStorage.getItem('welfare_settings') || '{"profitPercent":10,"lateFeePercent":50}');
