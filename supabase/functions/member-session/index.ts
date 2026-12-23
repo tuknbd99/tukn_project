@@ -825,8 +825,8 @@ Deno.serve(async (req) => {
     const term = typeof body.query === "string" ? body.query.trim() : "";
     if (!term || term.length > 100) return jsonResponse({ error: "সদস্য আইডি বা মোবাইল নম্বর লিখুন" }, 400, cors);
     let query = adminClient.from("members").select("member_id,full_name,status").in("status", ["active", "approved"]).limit(5);
-    const digits = term.replace(/[০-৯]/g, (d) => String("০১২৩৪৫৬৭৮৯".indexOf(d))).replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/\\D/g, "");
-    if (/^[A-Za-z0-9_-]{3,60}$/.test(term) && !/^\\d+$/.test(term)) query = query.eq("member_id", term);
+    const digits = term.replace(/[০-৯]/g, (d) => String("০১২৩৪৫৬৭৮৯".indexOf(d))).replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/\D/g, "");
+    if (/^[A-Za-z0-9_-]{3,60}$/.test(term) && !/^\d+$/.test(term)) query = query.eq("member_id", term);
     else if (digits.length >= 10 && digits.length <= 14) query = query.ilike("mobile", "%" + digits.slice(-10));
     else return jsonResponse({ error: "সঠিক সদস্য আইডি অথবা পূর্ণ মোবাইল নম্বর দিন" }, 400, cors);
     const { data, error } = await query;
