@@ -821,6 +821,70 @@ Deno.serve(async (req) => {
     }
   }
 
+  // Private saved contacts. All access is scoped to the signed member session.
+  if (body.action === "member-contact-list") {
+    const { data: contacts, error } = await adminClient.from("member_contacts")
+      .select("id,contact_member_id,is_favorite,group_label,created_at,updated_at")
+      .eq("owner_member_id", memberId)
+      .order("is_favorite", { ascending: false }).order("updated_at", { ascending: false }).limit(200);
+    if (error) return jsonResponse({ error: "যোগাযোগ তালিকা লোড করা যায়নি" }, 500, cors);
+    const ids = (contacts || []).map((row: any) => row.contact_member_id);
+    const { data: members, error: membersError } = ids.length
+      ? await adminClient.from("members").select("member_id,full_name,status").in("member_id", ids)
+      : { data: [], error: null };
+    if (membersError) return jsonResponse({ error: "সদস্যের তথ্য লোড করা যায়নি" }, 500, cors);
+    const memberMap = new Map((members || []).map((row: any) => [row.member_id, row]));
+    return jsonResponse({ contacts: (contacts || []).filter((row: any) => memberMap.has(row.contact_member_id))
+      .map((row: any) => ({ ...row, full_name: memberMap.get(row.contact_member_id).full_name })) }, 200, cors);
+  }
+
+  if (body.action === "member-contact-add") {
+    const contactId = typeof body.member_id === "string" ? body.member_id.trim() : "";
+    if (!contactId || contactId === memberId || contactId.length > 60) return jsonResponse({ error: "সঠিক সদস্য নির্বাচন করুন" }, 400, cors);
+    const { data: target, error: targetError } = await adminClient.from("members")
+      .select("member_id,status").eq("member_id", contactId).in("status", ["active", "approved"]).maybeSingle();
+    if (targetError || !target) return jsonResponse({ error: "সক্রিয় সদস্য পাওয়া যায়নি" }, 404, cors);
+    const { data: existing, error: existingError } = await adminClient.from("member_contacts")
+      .select("id,is_favorite,group_label").eq("owner_member_id", memberId).eq("contact_member_id", contactId).maybeSingle();
+    if (existingError) return jsonResponse({ error: "যোগাযোগ যাচাই করা যায়নি" }, 500, cors);
+    if (existing) return jsonResponse({ success: true, already_exists: true, contact: existing }, 200, cors);
+    const { data: saved, error } = await adminClient.from("member_contacts")
+      .insert({ owner_member_id: memberId, contact_member_id: contactId })
+      .select("id,contact_member_id,is_favorite,group_label,created_at,updated_at").single();
+    if (error) return jsonResponse({ error: "যোগাযোগ তালিকায় যুক্ত করা যায়নি" }, 500, cors);
+    return jsonResponse({ success: true, contact: saved }, 201, cors);
+  }
+
+  if (body.action === "member-contact-update") {
+    const contactId = typeof body.member_id === "string" ? body.member_id.trim() : "";
+    if (!contactId || contactId === memberId) return jsonResponse({ error: "সঠিক সদস্য নির্বাচন করুন" }, 400, cors);
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof body.is_favorite === "boolean") patch.is_favorite = body.is_favorite;
+    if (typeof body.group_label === "string") {
+      const group = body.group_label.trim();
+      if (group.length > 40) return jsonResponse({ error: "বিভাগের নাম ৪০ অক্ষরের মধ্যে রাখুন" }, 400, cors);
+      patch.group_label = group || null;
+    }
+    if (Object.keys(patch).length === 1) return jsonResponse({ error: "কোনো পরিবর্তন দেওয়া হয়নি" }, 400, cors);
+    const { data, error } = await adminClient.from("member_contacts").update(patch)
+      .eq("owner_member_id", memberId).eq("contact_member_id", contactId)
+      .select("id,contact_member_id,is_favorite,group_label,created_at,updated_at").maybeSingle();
+    if (error) return jsonResponse({ error: "যোগাযোগ আপডেট করা যায়নি" }, 500, cors);
+    if (!data) return jsonResponse({ error: "যোগাযোগ তালিকায় সদস্যটি পাওয়া যায়নি" }, 404, cors);
+    return jsonResponse({ success: true, contact: data }, 200, cors);
+  }
+
+  if (body.action === "member-contact-remove") {
+    const contactId = typeof body.member_id === "string" ? body.member_id.trim() : "";
+    if (!contactId || contactId === memberId) return jsonResponse({ error: "সঠিক সদস্য নির্বাচন করুন" }, 400, cors);
+    const { data, error } = await adminClient.from("member_contacts").delete()
+      .eq("owner_member_id", memberId).eq("contact_member_id", contactId)
+      .select("id").maybeSingle();
+    if (error) return jsonResponse({ error: "যোগাযোগ তালিকা থেকে সরানো যায়নি" }, 500, cors);
+    if (!data) return jsonResponse({ error: "যোগাযোগ তালিকায় সদস্যটি পাওয়া যায়নি" }, 404, cors);
+    return jsonResponse({ success: true }, 200, cors);
+  }
+
   if (body.action === "member-chat-search") {
     const term = typeof body.query === "string" ? body.query.trim() : "";
     if (!term || term.length > 100) return jsonResponse({ error: "সদস্য আইডি বা মোবাইল নম্বর লিখুন" }, 400, cors);
