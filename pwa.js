@@ -1,4 +1,26 @@
 (function () {
+  var deferredPrompt = null;
+  var installButton = null;
+
+  function isStandalone() {
+    return window.matchMedia("(display-mode: standalone)").matches ||
+      window.matchMedia("(display-mode: fullscreen)").matches ||
+      window.navigator.standalone === true;
+  }
+
+  function showAppSplash() {
+    var splash = document.getElementById("tuknbdAppSplash");
+    if (!splash || !isStandalone()) {
+      if (splash) splash.remove();
+      return;
+    }
+    splash.hidden = false;
+    window.setTimeout(function () {
+      splash.classList.add("is-hidden");
+      window.setTimeout(function () { splash.remove(); }, 500);
+    }, 1900);
+  }
+
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("/service-worker.js", { scope: "/" }).catch(function (error) {
@@ -7,11 +29,6 @@
     });
   }
 
-  var deferredPrompt = null;
-  var installButton = null;
-  function isStandalone() {
-    return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-  }
   function makeInstallButton() {
     if (installButton || isStandalone() || !document.body) return;
     installButton = document.createElement("button");
@@ -35,6 +52,7 @@
     });
     document.body.appendChild(installButton);
   }
+
   window.addEventListener("beforeinstallprompt", function (event) {
     event.preventDefault();
     deferredPrompt = event;
@@ -45,9 +63,14 @@
     installButton = null;
     deferredPrompt = null;
   });
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", makeInstallButton, { once: true });
+    document.addEventListener("DOMContentLoaded", function () {
+      showAppSplash();
+      makeInstallButton();
+    }, { once: true });
   } else {
+    showAppSplash();
     makeInstallButton();
   }
 })();
