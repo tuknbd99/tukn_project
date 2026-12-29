@@ -14,11 +14,27 @@
       if (splash) splash.remove();
       return;
     }
-    splash.hidden = false;
-    window.setTimeout(function () {
-      splash.classList.add("is-hidden");
-      window.setTimeout(function () { splash.remove(); }, 500);
-    }, 1900);
+
+    // Wait until both the logo and Bengali font are ready, then reveal the
+    // complete splash in one paint so the logo never appears by itself.
+    var logo = splash.querySelector(".splash-logo");
+    var logoReady = logo && typeof logo.decode === "function"
+      ? logo.decode().catch(function () {})
+      : Promise.resolve();
+    var fontReady = document.fonts && document.fonts.ready
+      ? document.fonts.ready.catch(function () {})
+      : Promise.resolve();
+
+    Promise.all([logoReady, fontReady]).then(function () {
+      splash.hidden = false;
+      requestAnimationFrame(function () {
+        splash.classList.add("is-visible");
+      });
+      window.setTimeout(function () {
+        splash.classList.add("is-hidden");
+        window.setTimeout(function () { splash.remove(); }, 500);
+      }, 1900);
+    });
   }
 
   if ("serviceWorker" in navigator) {
