@@ -51,7 +51,7 @@
     installButton.type = "button";
     installButton.textContent = "⬇ অ্যাপ ইনস্টল";
     installButton.setAttribute("aria-label", "TUKNBD অ্যাপ মোবাইলে ইনস্টল করুন");
-    installButton.style.cssText = "position:fixed;top:36px;right:14px;z-index:99999;border:0;border-radius:28px;padding:11px 17px;background:#059669;color:#fff;font:700 14px 'Noto Sans Bengali',sans-serif;box-shadow:0 4px 16px #0003;display:block;cursor:pointer";
+    installButton.style.cssText = "position:fixed;top:60px;right:14px;z-index:99999;border:0;border-radius:28px;padding:11px 17px;background:#059669;color:#fff;font:700 14px 'Noto Sans Bengali',sans-serif;box-shadow:0 4px 16px #0003;display:block;cursor:pointer";
     installButton.addEventListener("click", async function () {
       if (deferredPrompt) {
         deferredPrompt.prompt();
