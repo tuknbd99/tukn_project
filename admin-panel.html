@@ -5007,11 +5007,12 @@ body.dark-mode .all-clear-box p {
                         <p class="text-sm text-amber-800">আগের সরাসরি উত্তোলনের Ledger প্রক্রিয়া সম্পন্ন করতে উত্তোলন ID দিন।</p>
                     </div>
                     <div class="flex flex-wrap gap-2 items-center">
-                        <input id="repairDirectWithdrawalId" type="number" min="1" value="75" placeholder="উত্তোলন ID" class="border rounded px-2 py-2 w-28 bg-white">
-                        <button onclick="repairSuperAdminDirectWithdrawal()" class="btn btn-warning btn-sm">
-                            <i class="fas fa-wrench mr-1"></i> Ledger সংশোধন
+                        <input id="repairDirectWithdrawalId" type="number" min="1" placeholder="উত্তোলন ID" class="border rounded px-2 py-2 w-28 bg-white">
+                        <button id="repairDirectWithdrawalBtn" onclick="repairSuperAdminDirectWithdrawal()" class="btn btn-warning btn-sm">
+                            <i class="fas fa-wrench mr-1"></i> Ledger যাচাই / সংশোধন
                         </button>
                     </div>
+                    <div id="repairDirectWithdrawalStatus" class="w-full mt-2 text-sm" role="status" aria-live="polite"></div>
                 </div>
 
             </div>
@@ -33860,31 +33861,63 @@ document.addEventListener('DOMContentLoaded', function() {
                     }
                     
                     async function repairSuperAdminDirectWithdrawal() {
-                        const withdrawalId = Number(document.getElementById('repairDirectWithdrawalId')?.value);
+                        const input = document.getElementById('repairDirectWithdrawalId');
+                        const button = document.getElementById('repairDirectWithdrawalBtn');
+                        const statusBox = document.getElementById('repairDirectWithdrawalStatus');
+                        const withdrawalId = Number(input?.value);
                         if (!Number.isInteger(withdrawalId) || withdrawalId <= 0) {
                             showToast('❌ সঠিক উত্তোলন ID দিন।', 'error');
+                            if (statusBox) statusBox.textContent = 'একটি বৈধ উত্তোলন ID লিখুন।';
+                            input?.focus();
                             return;
                         }
                         if (typeof isSuperAdmin !== 'function' || !isSuperAdmin()) {
-                            showToast('❌ শুধুমাত্র সুপার অ্যাডমিন এই সংশোধন করতে পারবেন।', 'error');
+                            showToast('❌ শুধুমাত্র সুপার অ্যাডমিন এই যাচাই করতে পারবেন।', 'error');
+                            if (statusBox) statusBox.textContent = 'এই কাজটি শুধু সুপার অ্যাডমিন করতে পারবেন।';
                             return;
                         }
-                        if (!window.confirm(`উত্তোলন #${withdrawalId}-এর Pending Ledger যাচাই করে অনুমোদন ও ব্যালেন্স সমন্বয় করবেন? এটি কেবল আগে Approved হওয়া সরাসরি উত্তোলনের জন্য।`)) return;
+                        if (!window.confirm(`উত্তোলন #${withdrawalId}-এর Ledger অবস্থা যাচাই করবেন? কেবল অনুমোদিত সরাসরি উত্তোলনের অসম্পন্ন Ledger থাকলে সেটি সম্পন্ন হবে; আগে সম্পন্ন থাকলে কোনো পরিবর্তন হবে না।`)) return;
                         const client = initSupabaseClient();
-                        if (!client) { showToast('❌ সংযোগ সমস্যা!', 'error'); return; }
+                        if (!client) {
+                            showToast('❌ সংযোগ সমস্যা!', 'error');
+                            if (statusBox) statusBox.textContent = 'ডেটাবেজ সংযোগ পাওয়া যায়নি। পরে আবার চেষ্টা করুন।';
+                            return;
+                        }
+                        if (button) { button.disabled = true; button.dataset.originalText = button.textContent.trim(); button.textContent = 'যাচাই হচ্ছে…'; }
+                        if (statusBox) statusBox.textContent = `উত্তোলন #${withdrawalId}-এর Ledger যাচাই করা হচ্ছে…`;
                         try {
                             const { data, error } = await client.rpc('process_super_admin_direct_withdrawal', {
                                 p_withdrawal_id: withdrawalId
                             });
                             if (error) throw error;
-                            showToast(`✅ Ledger সংশোধন সম্পন্ন। উত্তোলন #${withdrawalId}`, 'success');
-                            if (typeof loadMembers === 'function') await loadMembers();
-                            if (typeof loadRealDashboard === 'function') await loadRealDashboard();
-                            if (typeof loadMyDirectWithdrawals === 'function') await loadMyDirectWithdrawals();
+                            if (data && data.success === false) {
+                                throw new Error(data.message || 'Ledger যাচাই সম্পন্ন করা যায়নি।');
+                            }
+                            const alreadyDone = data?.already_completed === true;
+                            const resultMessage = alreadyDone
+                                ? `উত্তোলন #${withdrawalId}: Ledger ইতিমধ্যে সম্পন্ন—কোনো পরিবর্তন করা হয়নি।`
+                                : (data?.message || `উত্তোলন #${withdrawalId}: Ledger প্রক্রিয়া সম্পন্ন হয়েছে।`);
+                            if (statusBox) {
+                                statusBox.textContent = resultMessage;
+                                statusBox.className = 'w-full mt-2 text-sm font-semibold ' + (alreadyDone ? 'text-blue-800' : 'text-green-800');
+                            }
+                            showToast(alreadyDone ? 'ℹ️ Ledger আগেই সম্পন্ন ছিল; কোনো পরিবর্তন হয়নি।' : '✅ Ledger প্রক্রিয়া সম্পন্ন হয়েছে।', alreadyDone ? 'info' : 'success');
+                            if (!alreadyDone) {
+                                if (typeof loadMembers === 'function') await loadMembers();
+                                if (typeof loadRealDashboard === 'function') await loadRealDashboard();
+                                if (typeof loadMyDirectWithdrawals === 'function') await loadMyDirectWithdrawals();
+                            }
                             console.log('Direct withdrawal reconciliation:', data);
                         } catch (e) {
                             console.error('Direct withdrawal reconciliation failed:', e);
-                            showToast(`❌ সংশোধন ব্যর্থ: ${e.message}`, 'error');
+                            const errorMessage = e?.message || 'অজানা সমস্যা';
+                            if (statusBox) {
+                                statusBox.textContent = `উত্তোলন #${withdrawalId}: Ledger সংশোধন হয়নি। কারণ: ${errorMessage}`;
+                                statusBox.className = 'w-full mt-2 text-sm font-semibold text-red-800';
+                            }
+                            showToast(`❌ Ledger সংশোধন হয়নি: ${errorMessage}`, 'error');
+                        } finally {
+                            if (button) { button.disabled = false; button.innerHTML = '<i class="fas fa-wrench mr-1"></i> Ledger যাচাই / সংশোধন'; }
                         }
                     }
 
