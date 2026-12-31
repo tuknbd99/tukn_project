@@ -2646,6 +2646,15 @@ body.dark-mode .all-clear-box p {
     .dashboard-shortcut:hover{background:#effaf4;border-color:#86d7b2;transform:translateY(-1px)}
     .dashboard-shortcut i{color:#059669;text-align:center;font-size:19px;line-height:1}
     .dashboard-shortcut span{display:block;max-width:100%;overflow-wrap:anywhere}
+    .dashboard-shortcut.pending-status-shortcut{background:linear-gradient(145deg,#fff7ed,#ffedd5);border-color:#fdba74;color:#9a3412}
+    .dashboard-shortcut.pending-status-shortcut i{color:#ea580c}
+    .dashboard-shortcut.pending-status-shortcut.is-clear{background:linear-gradient(145deg,#ecfdf5,#d1fae5);border-color:#86efac;color:#065f46}
+    .dashboard-shortcut.pending-status-shortcut.is-clear i{color:#059669}
+    .dashboard-shortcut.pending-status-shortcut.is-error{background:linear-gradient(145deg,#fef2f2,#fee2e2);border-color:#fca5a5;color:#991b1b}
+    .dashboard-shortcut.pending-status-shortcut.is-error i{color:#dc2626}
+    body.dark-mode .dashboard-shortcut.pending-status-shortcut{background:#3a2b1c;border-color:#8a5529;color:#fed7aa}
+    body.dark-mode .dashboard-shortcut.pending-status-shortcut.is-clear{background:#12372c;border-color:#287456;color:#a7f3d0}
+    body.dark-mode .dashboard-shortcut.pending-status-shortcut.is-error{background:#3b2024;border-color:#85414a;color:#fecaca}
     .dashboard-top-row{gap:8px;margin-bottom:14px}
     #pendingAlertsDashboard{min-height:76px}
     #pendingAlertsDashboard .card-header{padding:7px 9px}
@@ -10295,6 +10304,27 @@ function generateDynamicSidebar(userPermissions, userRole = 'custom') {
     console.log(`✅ সাইডবার তৈরি! মোট ${Object.values(groups).flat().length} টি ফিচার`);
 }
 
+function updateDashboardPendingShortcut(state='loading',totalPending=0) {
+    const btn=document.getElementById('dashboardPendingStatusShortcut');
+    if(!btn)return;
+    btn.classList.remove('is-clear','is-error');
+    if(state==='clear'){
+        btn.classList.add('is-clear');
+        btn.innerHTML='<i class="fas fa-check-circle" aria-hidden="true"></i><span>সব কাজ শেষ</span>';
+        btn.title='এখন কোনো পেন্ডিং নেই';
+        btn.setAttribute('aria-label','সব কাজ শেষ, কোনো পেন্ডিং নেই');
+    }else if(state==='error'){
+        btn.classList.add('is-error');
+        btn.innerHTML='<i class="fas fa-exclamation-circle" aria-hidden="true"></i><span>যাচাই দরকার</span>';
+        btn.title='পেন্ডিং স্ট্যাটাস যাচাই করা যায়নি';
+        btn.setAttribute('aria-label','পেন্ডিং স্ট্যাটাস যাচাই করা যায়নি');
+    }else{
+        btn.innerHTML='<i class="fas fa-bell" aria-hidden="true"></i><span>কাজ বাকি: '+Number(totalPending||0)+'</span>';
+        btn.title='গুরুত্বপূর্ণ কাজ বাকি: '+Number(totalPending||0);
+        btn.setAttribute('aria-label',btn.title);
+    }
+}
+
 function renderDashboardQuickShortcuts(userPermissions,userRole='custom') {
     const container=document.getElementById('dashboardQuickShortcuts'); if(!container)return;
     const currentAdmin=JSON.parse(localStorage.getItem('currentAdmin')||sessionStorage.getItem('currentAdmin')||'{}');
@@ -10303,11 +10333,19 @@ function renderDashboardQuickShortcuts(userPermissions,userRole='custom') {
     const registry=typeof PERMISSION_REGISTRY!=='undefined'?PERMISSION_REGISTRY:window.PERMISSION_REGISTRY;
     const available=keys.map(key=>({key,config:registry?.[key]})).filter(({key,config})=>config&&config.tabId&&(isSuperAdmin||userPermissions[config.permissionKey||key]===true));
     container.innerHTML='';
-    if(!available.length){container.hidden=true;return;}
     container.hidden=false;
     const heading=document.createElement('div');heading.className='dashboard-shortcuts-heading';
     heading.innerHTML='<i class="fas fa-bolt"></i><span>দ্রুত ব্যবহৃত ফিচার</span>';
     const grid=document.createElement('div');grid.className='dashboard-shortcuts-grid';
+    const statusBtn=document.createElement('button');statusBtn.type='button';statusBtn.id='dashboardPendingStatusShortcut';
+    statusBtn.className='dashboard-shortcut pending-status-shortcut';statusBtn.title='পেন্ডিং স্ট্যাটাস লোড হচ্ছে';
+    statusBtn.innerHTML='<i class="fas fa-bell" aria-hidden="true"></i><span>স্ট্যাটাস</span>';
+    statusBtn.addEventListener('click',()=>{
+        const target=document.getElementById('pendingAlertsDashboard');
+        if(target)target.scrollIntoView({behavior:'smooth',block:'center'});
+        if(typeof loadPendingAlerts==='function')loadPendingAlerts();
+    });
+    grid.appendChild(statusBtn);
     available.forEach(({config})=>{
         const btn=document.createElement('button');btn.type='button';btn.className='dashboard-shortcut';
         const shortcutLabel=config.label.replace(/^[^ ]+\\s*/,'').trim();
@@ -28121,6 +28159,7 @@ async function loadPendingAlerts() {
 
     const client = initSupabaseClient();
     if (!client) {
+        updateDashboardPendingShortcut('error');
         container.innerHTML = `<div class="text-center text-red-500 py-4">❌ সংযোগ সমস্যা!</div>`;
         return;
     }
@@ -28163,6 +28202,7 @@ async function loadPendingAlerts() {
         if (profitBadge) { profitBadge.textContent = counts.pendingProfitDistributions || 0; profitBadge.style.display = counts.pendingProfitDistributions > 0 ? 'inline-flex' : 'none'; }
         console.log('🚨 পেন্ডিং কাউন্ট:', counts);
         const totalPending = Object.values(counts).reduce((sum, count) => sum + count, 0);
+        updateDashboardPendingShortcut(Object.keys(errors).length ? 'error' : (totalPending === 0 ? 'clear' : 'pending'), totalPending);
 
         if (totalPending === 0 && Object.keys(errors).length === 0) {
             container.innerHTML = `
@@ -28225,6 +28265,7 @@ async function loadPendingAlerts() {
         }
         container.innerHTML = html || '<p class="text-gray-500 text-center py-4">কোনো Pending কাজ নেই।</p>';
     } catch (error) {
+        updateDashboardPendingShortcut('error');
         console.error('❌ Load pending alerts error:', error);
         container.innerHTML = `
             <div class="text-center text-red-500 py-8">
