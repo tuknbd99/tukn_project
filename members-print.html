@@ -1079,16 +1079,39 @@ async function loadSelectedMembersTransactions(client, members) {
         // ফান্ড ট্রান্সফার: প্রেরক ও প্রাপক উভয় দিক থেকে রেকর্ড সংগ্রহ
         fetchAllTransactionPages(() => client.from('fund_transfers').select('*').in('sender_id', memberIds)),
         fetchAllTransactionPages(() => client.from('fund_transfers').select('*').in('receiver_id', memberIds)),
+        // অনুমোদিত ও অপরিবর্তিত মূল Ledger: আর্থিক লেনদেনের প্রধান উৎস।
+        fetchAllTransactionPages(() => client.from('main_ledger').select('*').in('member_id', memberIds)
+            .eq('approval_status', 'approved').or('is_reversed.eq.false,is_reversed.is.null')),
         // অনুমোদিত লোন—loan_applications.member_id হলো সদস্যের টেক্সট আইডি।
         fetchAllTransactionPages(() => client.from('loan_applications').select('*').in('member_id', memberIds).eq('status', 'approved'))
     ]);
 
-    // loan_payments.member_id হলো BIGINT এবং এটি সদস্যের TUKN-C... আইডি নয়।
-    // নিরাপদ সংযোগ হলো loan_payments.loan_id -> loan_applications.id।
-    const approvedLoanIds = queries[7].map(l => l.id).filter(id => id !== null && id !== undefined);
-    queries[8] = approvedLoanIds.length
+    // loan_payments.member_id হলো BIGINT; নিরাপদ সংযোগ loan_id -> loan_applications.id।
+    const approvedLoanIds = queries[8].map(l => l.id).filter(id => id !== null && id !== undefined);
+    queries[9] = approvedLoanIds.length
         ? await fetchAllTransactionPages(() => client.from('loan_payments').select('*').in('loan_id', approvedLoanIds).eq('status', 'approved'))
         : [];
+    const mainLedgerRows = queries[7] || [];
+    const hasLedgerSource = (source, referenceId) => mainLedgerRows.some(row =>
+        String(row.source || '').trim().toLowerCase() === String(source).toLowerCase() &&
+        String(row.reference_id ?? '') === String(referenceId ?? '')
+    );
+    const monthNumber = month => {
+        const names = ['জানুয়ারি','ফেব্রুয়ারি','মার্চ','এপ্রিল','মে','জুন','জুলাই','আগস্ট','সেপ্টেম্বর','অক্টোবর','নভেম্বর','ডিসেম্বর'];
+        const aliases = {'জানুয়ারি':'জানুয়ারি','ফেব্রুয়ারী':'ফেব্রুয়ারি','ফেব্রুয়ারি':'ফেব্রুয়ারি'};
+        const normalized = aliases[String(month || '').trim()] || String(month || '').trim();
+        const index = names.indexOf(normalized);
+        return index >= 0 ? String(index + 1).padStart(2, '0') : '';
+    };
+    const hasProfitLedger = profit => {
+        const month = monthNumber(profit.month);
+        const reference = month ? `PROFIT-DIST-${profit.year}-${month}` : '';
+        return mainLedgerRows.some(row =>
+            String(row.source || '').toLowerCase() === 'profit_distribution' &&
+            (String(row.reference_id || '') === String(profit.distribution_id || '') ||
+             (reference && String(row.reference_id || '') === reference))
+        );
+    };
 
     const add = (memberId, item) => {
         if (memberId && result[memberId] && item.approved === true) {
@@ -1098,7 +1121,7 @@ async function loadSelectedMembersTransactions(client, members) {
     };
 
     queries[0].forEach(p => add(p.member_id, {
-        approved: isApprovedRecord(p), date: p.approved_at, type: 'সঞ্চয় জমা',
+        approved: isApprovedRecord(p) && !hasLedgerSource('monthly_savings', p.id), date: p.approved_at, type: 'সঞ্চয় জমা',
         amount: Number(p.amount) || 0, direction: 'জমা',
         details: [p.month, p.year].filter(Boolean).join(' ') || 'সঞ্চয়',
         method: p.payment_method || '-', reference: p.transaction_id || p.voucher_slip_no || '-',
@@ -1106,7 +1129,7 @@ async function loadSelectedMembersTransactions(client, members) {
     }));
 
     queries[1].forEach(w => add(w.member_id, {
-        approved: isApprovedRecord(w), date: w.approved_at, type: w.type || w.fund_type || 'উত্তোলন',
+        approved: isApprovedRecord(w) && !hasLedgerSource('withdrawal', w.id), date: w.approved_at, type: w.type || w.fund_type || 'উত্তোলন',
         amount: Number(w.amount) || 0, direction: 'উত্তোলন',
         details: w.note || '-', method: w.payment_method || '-',
         reference: w.voucher_no || w.transaction_id || '-',
@@ -1114,7 +1137,7 @@ async function loadSelectedMembersTransactions(client, members) {
     }));
 
     queries[2].forEach(r => add(r.member_id, {
-        approved: isPostedReferralBonus(r),
+        approved: isPostedReferralBonus(r) && !hasLedgerSource('referral_bonus_log', r.id),
         date: r.created_at, type: 'রেফারেল বোনাস',
         amount: Number(r.amount) || 0, direction: 'জমা',
         details: 'লেভেল L' + (r.level || 1), method: '-', reference: 'REF-' + (r.id ?? '-'),
@@ -1122,20 +1145,45 @@ async function loadSelectedMembersTransactions(client, members) {
     }));
 
     queries[3].forEach(p => add(p.member_id, {
-        approved: isCompletedProfitRecord(p), date: p.distributed_at || p.created_at, type: 'লভ্যাংশ',
+        approved: isCompletedProfitRecord(p) && !hasProfitLedger(p), date: p.distributed_at || p.created_at, type: 'লভ্যাংশ',
         amount: Number(p.total_received ?? p.amount) || 0, direction: 'জমা',
         details: [p.month, p.year].filter(Boolean).join(' ') || p.profit_type || 'লভ্যাংশ', method: '-', reference: 'PROFIT-' + (p.id ?? '-'),
         status: 'অনুমোদিত', source: 'লভ্যাংশ'
     }));
 
-    queries[4].forEach(t => add(t.member_id, {
-        approved: isApprovedRecord(t, t.approval_status ? 'approval_status' : 'status'),
-        date: t.date || t.created_at, type: t.type === 'income' ? 'লেজার আয়' : 'লেজার ব্যয়',
-        amount: Number(t.amount) || 0, direction: t.type === 'income' ? 'জমা' : 'উত্তোলন',
-        details: t.category || '',
-        method: t.bank_name || '-', reference: t.voucher || '-',
-        status: 'অনুমোদিত', source: 'লেজার'
-    }));
+    // main_ledger-ই আর্থিক source of truth। প্রতিটি অনুমোদিত, non-reversed row আলাদা দেখাই,
+    // যাতে internal transfer-এর debit ও credit—দুই পাশই statement-এ থাকে।
+    mainLedgerRows.forEach(row => {
+        const account = String(row.account || '').trim().toLowerCase();
+        const source = String(row.source || '').trim().toLowerCase();
+        const isCredit = String(row.action || '').trim().toLowerCase() === 'credit';
+        const accountLabel = ({
+            savings: 'সঞ্চয়', referral_bonus: 'রেফারেল বোনাস',
+            profit_savings: 'সঞ্চিত লভ্যাংশ', profit: 'লভ্যাংশ',
+            capital: 'মূলধন', welfare: 'কল্যাণ তহবিল'
+        })[account] || row.account || 'সদস্য হিসাব';
+        let type = isCredit ? accountLabel + ' জমা' : accountLabel + ' কর্তন';
+        if (source === 'monthly_savings') type = 'সঞ্চয় জমা';
+        else if (source === 'referral_bonus_log') type = 'রেফারেল বোনাস';
+        else if (source === 'profit_distribution') type = 'লভ্যাংশ';
+        else if (source === 'withdrawal') type = account === 'referral_bonus' ? 'রেফারেল বোনাস উত্তোলন' : 'উত্তোলন';
+        else if (source === 'internal_transfer') {
+            type = isCredit ? 'সঞ্চয়ে স্থানান্তর (প্রাপ্তি)' : accountLabel + ' স্থানান্তর';
+        }
+        add(row.member_id, {
+            approved: true,
+            date: row.created_at,
+            type,
+            amount: Number(row.amount) || 0,
+            direction: isCredit ? 'জমা' : 'উত্তোলন',
+            details: [row.description, 'হিসাব: ' + accountLabel, row.voucher_no ? 'ভাউচার: ' + row.voucher_no : ''].filter(Boolean).join(' | '),
+            method: row.source || 'মূল Ledger',
+            reference: row.voucher_no || row.transaction_id || row.reference_id || ('LEDGER-' + row.id),
+            status: 'অনুমোদিত',
+            source: 'মূল Ledger'
+        });
+    });
+    // ledger_transactions-এ approval/status field নেই; তাই সেটিকে অনুমোদিত ধরে দেখানো নিরাপদ নয়।
 
     // একই ট্রান্সফার দুই query-তে এলে transaction id দিয়ে একবারই প্রক্রিয়া হবে।
     const transferMap = new Map();
@@ -1147,6 +1195,12 @@ async function loadSelectedMembersTransactions(client, members) {
     transferMap.forEach(t => {
         const transferStatus = String(t.status || '').trim().toLowerCase();
         if (!['approved', 'completed'].includes(transferStatus)) return;
+        const transferKey = String(t.transaction_id || '');
+        const representedInMainLedger = mainLedgerRows.some(row =>
+            String(row.source || '').toLowerCase() === 'internal_transfer' &&
+            String(row.metadata?.transaction_id || row.transaction_id || '').replace(/-[DC]$/, '') === transferKey
+        );
+        if (representedInMainLedger) return;
 
         const amount = Number(t.amount) || 0;
         if (amount <= 0) return;
@@ -1191,15 +1245,15 @@ async function loadSelectedMembersTransactions(client, members) {
         });
     });
 
-    queries[7].forEach(l => add(l.member_id, {
+    queries[8].forEach(l => add(l.member_id, {
         approved: true, date: l.approved_at || l.date || l.submitted_at,
         type: 'লোন গ্রহণ', amount: Number(l.amount) || 0, direction: 'লোন',
         details: (l.loan_type || 'সাধারণ লোন') + ' | মেয়াদ: ' + (l.duration_months || '-') + ' মাস | মোট পরিশোধযোগ্য: ' + (l.total_payable ?? '-'),
         method: '-', reference: l.application_no || ('LOAN-' + l.id),
         status: 'অনুমোদিত', source: 'লোন'
     }));
-    const loanMemberById = Object.fromEntries(queries[7].map(l => [String(l.id), l.member_id]));
-    queries[8].forEach(p => add(loanMemberById[String(p.loan_id)], {
+    const loanMemberById = Object.fromEntries(queries[8].map(l => [String(l.id), l.member_id]));
+    queries[9].forEach(p => add(loanMemberById[String(p.loan_id)], {
         approved: true, date: p.payment_date || p.approved_at || p.created_at,
         type: 'লোন পরিশোধ', amount: Number(p.total_amount ?? p.emi_amount) || 0, direction: 'পরিশোধ',
         details: 'কিস্তি #' + (p.installment_no || '-') + (p.payment_method ? ' | ' + p.payment_method : ''),
